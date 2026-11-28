@@ -818,6 +818,70 @@
       line-height: 1.2;
       touch-action: manipulation;
     }
+    #driverRouteBar {
+      position: fixed;
+      bottom: calc(92px + env(safe-area-inset-bottom, 0px));
+      left: 50%;
+      transform: translateX(-50%);
+      width: min(380px, calc(100vw - 32px));
+      box-sizing: border-box;
+      background: rgba(18, 18, 16, 0.96);
+      border: 1.5px solid rgba(251, 175, 51, 0.5);
+      border-radius: 14px;
+      padding: 8px 12px;
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      z-index: 9998;
+      box-shadow: 0 8px 28px rgba(0,0,0,0.65);
+      font-family: 'Open Sans', sans-serif;
+    }
+    body.driver-mode:not(.nav-active) #driverRouteBar.ready {
+      display: flex;
+    }
+    body.driver-mode.nav-active #driverRouteBar {
+      display: none !important;
+    }
+    #driverRouteBar label {
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: 0.6px;
+      text-transform: uppercase;
+      color: var(--primary);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    #driverRouteSelect {
+      flex: 1;
+      min-width: 0;
+      background: #141412;
+      color: #fff;
+      border: 1px solid rgba(255,255,255,0.2);
+      border-radius: 9px;
+      padding: 7px 10px;
+      font-size: 12px;
+      font-weight: 700;
+      font-family: 'Open Sans', sans-serif;
+      outline: none;
+    }
+    #driverDockRouteSelect {
+      max-width: 96px;
+      min-width: 64px;
+      flex: 0 1 96px;
+      background: rgba(24, 19, 10, 0.95);
+      color: #fff;
+      border: 2px solid rgba(251, 175, 51, 0.55);
+      border-radius: 12px;
+      padding: 8px 6px;
+      font-size: 11px;
+      font-weight: 800;
+      font-family: 'Open Sans', sans-serif;
+      outline: none;
+      text-overflow: ellipsis;
+      box-sizing: border-box;
+      touch-action: manipulation;
+    }
     #driverControlDock {
       position: fixed;
       bottom: calc(18px + env(safe-area-inset-bottom, 0px));
@@ -3190,10 +3254,265 @@
           }
         } catch (e) {
           AppState.gpxRoute = null;
+          AppState.gpxStops = [];
           AppState.flags.gpxLoaded = false;
           if (typeof StopManager !== 'undefined') {
             StopManager.resolveStops(AppState.vars.activeRoute || AppState.vars.todayRoute);
           }
+        }
+      }
+
+      function getTrackerTodayIso() {
+        try {
+          const parts = new Intl.DateTimeFormat('en-GB', {
+            timeZone: 'Europe/London',
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: false
+          }).formatToParts(new Date());
+          const map = {};
+          for (const p of parts) {
+            if (p.type !== 'literal') map[p.type] = p.value;
+          }
+          if (map.year && map.month && map.day) {
+            const hh = parseInt(map.hour === '24' ? '0' : (map.hour || '0'), 10) || 0;
+            const mm = parseInt(map.minute || '0', 10) || 0;
+            return { todayIso: `${map.year}-${map.month}-${map.day}`, nowMin: hh * 60 + mm };
+          }
+        } catch (e) {}
+        const d = new Date();
+        return { todayIso: d.toISOString().slice(0, 10), nowMin: d.getHours() * 60 + d.getMinutes() };
+      }
+
+      function parseTrackerClockMin(hm, fallbackMin = 18 * 60) {
+        const m = String(hm || '').trim().match(/^(\d{1,2}):(\d{2})/);
+        if (!m) return fallbackMin;
+        const hh = parseInt(m[1], 10);
+        const mm = parseInt(m[2], 10);
+        if (isNaN(hh) || isNaN(mm)) return fallbackMin;
+        return Math.max(0, Math.min(23 * 60 + 59, hh * 60 + mm));
+      }
+
+      function isTrackerRouteClosed(r) {
+        const st = String(r?.status_override || r?.status || '').trim().toLowerCase();
+        if (!st) return false;
+        return st.includes('completed') || st.includes('cancelled') || st.includes('canceled') || st.includes('postponed') || st.includes('finished') || st.includes('ended');
+      }
+
+      function isTrackerRouteExplicitlyInProgress(r) {
+        if (!r || isTrackerRouteClosed(r)) return false;
+        const st = String(r.status_override || r.status || '').trim().toLowerCase();
+        return st === 'in progress' || st === 'live' || st === 'active';
+      }
+
+      function selectActiveTrackerRoute(routes, options = {}) {
+        const list = Array.isArray(routes) ? routes : [];
+        if (list.length === 0) return null;
+        const uk = getTrackerTodayIso();
+        const {
+          todayIso = uk.todayIso,
+          nowMin = uk.nowMin,
+          liveRouteId = null,
+          isGpsFresh = false,
+          allowEndedTodayFallback = false
+        } = options;
+
+        if (isGpsFresh && liveRouteId) {
+          const matchedLive = list.find(r => r && String(r.id) === String(liveRouteId));
+          if (matchedLive && !isTrackerRouteClosed(matchedLive)) return matchedLive;
+        }
+
+        const inProgressRoutes = list.filter(isTrackerRouteExplicitlyInProgress);
+        if (inProgressRoutes.length > 0) {
+          const inProgToday = inProgressRoutes
+            .filter(r => r.date === todayIso)
+            .sort((a, b) => parseTrackerClockMin(a.start_time || a['Start Time'], 18 * 60) - parseTrackerClockMin(b.start_time || b['Start Time'], 18 * 60));
+          if (inProgToday.length > 0) {
+            const win = inProgToday.filter(r => {
+              const sMin = parseTrackerClockMin(r.start_time || r['Start Time'], 18 * 60);
+              const rawE = parseTrackerClockMin(r.end_time || r['End Time'], sMin + 120);
+              const eMin = rawE > sMin ? rawE : sMin + 120;
+              return nowMin >= sMin - 30 && nowMin < eMin + 45;
+            });
+            if (win.length > 0) {
+              const started = win.filter(r => parseTrackerClockMin(r.start_time || r['Start Time'], 18 * 60) <= nowMin);
+              return started.length > 0 ? started[started.length - 1] : win[0];
+            }
+            return inProgToday[0];
+          }
+          return inProgressRoutes[0];
+        }
+
+        const openToday = list
+          .map((r, idx) => ({ r, idx, startMin: parseTrackerClockMin(r?.start_time || r?.['Start Time'], 18 * 60) }))
+          .filter(item => item.r && item.r.date === todayIso && !isTrackerRouteClosed(item.r))
+          .sort((a, b) => {
+            if (a.startMin !== b.startMin) return a.startMin - b.startMin;
+            const aEnd = parseTrackerClockMin(a.r.end_time || a.r['End Time'], a.startMin + 120);
+            const bEnd = parseTrackerClockMin(b.r.end_time || b.r['End Time'], b.startMin + 120);
+            if (aEnd !== bEnd) return aEnd - bEnd;
+            return a.idx - b.idx;
+          });
+
+        if (openToday.length === 0) return null;
+
+        const slots = openToday.map((item, i) => {
+          const startMin = item.startMin;
+          const rawEnd = parseTrackerClockMin(item.r.end_time || item.r['End Time'], startMin + 120);
+          const endMin = rawEnd > startMin ? rawEnd : startMin + 120;
+          const hasLaterToday = i < openToday.length - 1;
+          const cutoff = hasLaterToday ? endMin : (endMin + 45);
+          return { r: item.r, startMin, endMin, cutoff };
+        });
+
+        const activeNow = slots.filter(s => nowMin >= s.startMin - 30 && nowMin < s.cutoff);
+        if (activeNow.length > 0) {
+          const startedNow = activeNow.filter(s => s.startMin <= nowMin);
+          return (startedNow.length > 0 ? startedNow[startedNow.length - 1] : activeNow[0]).r;
+        }
+
+        const nextToday = slots.find(s => nowMin < s.cutoff);
+        if (nextToday) return nextToday.r;
+
+        return allowEndedTodayFallback ? slots[slots.length - 1].r : null;
+      }
+
+      function syncRouteVisualLayers(fitBounds = false) {
+        const hasGpx = Boolean(AppState.flags.gpxLoaded && AppState.gpxRoute && AppState.gpxRoute.length > 1);
+        const allLatLngs = hasGpx ? AppState.gpxRoute.map(p => [p.lat, p.lng]) : [];
+        const allLngLats = hasGpx ? AppState.gpxRoute.map(p => [p.lng, p.lat]) : [];
+
+        if (AppState.map) {
+          if (hasGpx && !AppState.dynamicRouteRemainingMain && typeof L !== 'undefined') {
+            AppState.dynamicRouteRemainingGlow = L.polyline(allLatLngs, { color: "#ffd700", weight: 7, opacity: 0.45 }).addTo(AppState.map);
+            AppState.dynamicRouteRemainingMain = L.polyline(allLatLngs, { color: "#d31c1c", weight: 4, opacity: 0.95 }).addTo(AppState.map);
+            AppState.dynamicRoutePastGlow = L.polyline([], { color: "#ffd700", weight: 7, opacity: 0.45 }).addTo(AppState.map);
+            AppState.dynamicRoutePastMain = L.polyline([], { color: "#ffd700", weight: 4, opacity: 0.95 }).addTo(AppState.map);
+          } else {
+            if (AppState.dynamicRouteRemainingGlow) AppState.dynamicRouteRemainingGlow.setLatLngs(allLatLngs);
+            if (AppState.dynamicRouteRemainingMain) AppState.dynamicRouteRemainingMain.setLatLngs(allLatLngs);
+            if (AppState.dynamicRoutePastGlow) AppState.dynamicRoutePastGlow.setLatLngs([]);
+            if (AppState.dynamicRoutePastMain) AppState.dynamicRoutePastMain.setLatLngs([]);
+          }
+
+          const settings = AppState.vars.latestApiData?.settings || {};
+          try { if (AppState.startMarker) { AppState.map.removeLayer(AppState.startMarker); AppState.startMarker = null; } } catch (e) {}
+          try { if (AppState.endMarker) { AppState.map.removeLayer(AppState.endMarker); AppState.endMarker = null; } } catch (e) {}
+          if (hasGpx && typeof L !== 'undefined') {
+            const startPt = AppState.gpxRoute[0], endPt = AppState.gpxRoute[AppState.gpxRoute.length - 1];
+            AppState.startMarker = L.marker([startPt.lat, startPt.lng], { icon: L.icon({ iconUrl: settings.sleigh_icon_start || AppConfig.ICONS.FALLBACK_START, className: 'santa-route-marker', iconSize: [40, 40], iconAnchor: [20, 40] }) }).addTo(AppState.map);
+            AppState.endMarker = L.marker([endPt.lat, endPt.lng], { icon: L.icon({ iconUrl: settings.sleigh_icon_end || AppConfig.ICONS.FALLBACK_END, className: 'santa-route-marker', iconSize: [40, 40], iconAnchor: [20, 40] }) }).addTo(AppState.map);
+            AppState.map.fire("zoomend");
+          }
+
+          if (fitBounds) {
+            if (hasGpx) {
+              try { AppState.map.fitBounds(allLatLngs, { padding: [40, 40], maxZoom: 15 }); } catch (e) {}
+            } else if (typeof StopManager !== 'undefined' && StopManager.stops.length > 0) {
+              const sc = StopManager.stops.map(s => [s.lat, s.lng]).filter(c => !isNaN(c[0]) && !isNaN(c[1]));
+              if (sc.length === 1) AppState.map.setView(sc[0], 16);
+              else if (sc.length > 1) AppState.map.fitBounds(sc, { padding: [40, 40], maxZoom: 15 });
+            }
+          }
+        }
+
+        if (AppState.mlMap) {
+          const rSrc = AppState.mlMap.getSource('gpx-route-remaining');
+          const pSrc = AppState.mlMap.getSource('gpx-route-past');
+          if (rSrc) {
+            rSrc.setData(allLngLats.length >= 2
+              ? { type: 'Feature', geometry: { type: 'LineString', coordinates: allLngLats } }
+              : { type: 'FeatureCollection', features: [] });
+          }
+          if (pSrc) pSrc.setData({ type: 'FeatureCollection', features: [] });
+          const tailSrc = AppState.mlMap.getSource('sleigh-tail');
+          if (tailSrc) tailSrc.setData({ type: 'Feature', geometry: { type: 'LineString', coordinates: [] } });
+
+          if (fitBounds && hasGpx && !AppState.flags.beaconActive) {
+            try {
+              let minLat = Infinity, maxLat = -Infinity, minLng = Infinity, maxLng = -Infinity;
+              for (const p of AppState.gpxRoute) {
+                if (p.lat < minLat) minLat = p.lat;
+                if (p.lat > maxLat) maxLat = p.lat;
+                if (p.lng < minLng) minLng = p.lng;
+                if (p.lng > maxLng) maxLng = p.lng;
+              }
+              AppState.mlMap.fitBounds([[minLng, minLat], [maxLng, maxLat]], { padding: 40, duration: 500, pitch: 0 });
+            } catch (e) {}
+          }
+        }
+      }
+
+      async function switchActiveRoute(targetRoute, opts = {}) {
+        if (!targetRoute) return false;
+        const targetId = String(targetRoute.id || '');
+        if (AppState.vars.switchingRouteId && String(AppState.vars.switchingRouteId) === targetId) return false;
+        AppState.vars.switchingRouteId = targetId;
+        try {
+          const uk = getTrackerTodayIso();
+          AppState.vars.activeRoute = targetRoute;
+          if (targetRoute.date === uk.todayIso) {
+            AppState.vars.todayRoute = targetRoute;
+          }
+          AppState.vars.lastSnapIndex = 0;
+          AppState.vars.maxProgressIndex = 0;
+          AppState.vars.hasLockedOnRoute = false;
+          AppState.vars.isOffRoute = false;
+          AppState.vars.lastRejoinPoint = null;
+          AppState.vars.lastLeafletRouteIdx = -1;
+          AppState.vars.lastMlRouteIdx = -1;
+          AppState.vars.userSnapCache = null;
+          AppState.flags.hasPassedSticky = false;
+
+          const gUrl = String(targetRoute.gpxUrl || targetRoute.gpx_url || '').trim();
+          if (gUrl) {
+            await loadGpxRoute(gUrl);
+          } else {
+            AppState.gpxRoute = null;
+            AppState.gpxStops = [];
+            AppState.flags.gpxLoaded = false;
+          }
+
+          if (typeof StopManager !== 'undefined') {
+            StopManager.resolveStops(targetRoute);
+            if (AppState.map && (!AppState.flags.isDriver || typeof maplibregl === 'undefined')) {
+              StopManager.renderLeafletMarkers();
+            }
+            if (AppState.mlMap && AppState.flags.isDriver) {
+              StopManager.renderMapLibreMarkers();
+              if (AppState.flags.beaconActive) StopManager.ensureDriverStopUI();
+            }
+          }
+
+          syncRouteVisualLayers(Boolean(opts.fitBounds));
+
+          if (AppState.flags.isDriver) {
+            if (typeof TurnByTurn !== 'undefined') {
+              if (AppState.flags.gpxLoaded && AppState.gpxRoute) {
+                TurnByTurn.load(AppState.gpxRoute);
+              } else {
+                TurnByTurn.steps = null;
+                TurnByTurn.cursor = 0;
+                const banner = document.getElementById('navBanner');
+                if (banner) banner.classList.remove('ready', 'off-route');
+              }
+            }
+            const sel1 = document.getElementById('driverRouteSelect');
+            const sel2 = document.getElementById('driverDockRouteSelect');
+            if (sel1 && targetId) sel1.value = targetId;
+            if (sel2 && targetId) sel2.value = targetId;
+          }
+
+          if (typeof StreetTracker !== 'undefined') {
+            StreetTracker.activeRouteId = null;
+            StreetTracker.currentIndex = -1;
+          }
+          return true;
+        } finally {
+          AppState.vars.switchingRouteId = null;
         }
       }
 
@@ -3508,9 +3827,8 @@
       }
 
       function getScheduledPinEtaText() {
-        const todayStr = new Date().toISOString().slice(0, 10);
         const routes = AppState.vars.latestApiData?.routes || [];
-        const route = AppState.vars.todayRoute || routes.find(r => r.date === todayStr);
+        const route = AppState.vars.activeRoute || AppState.vars.todayRoute || selectActiveTrackerRoute(routes);
         if (!route || !AppState.vars.notifyLatLng || !AppState.flags.gpxLoaded || !AppState.gpxRoute || !AppState.gpxRoute.length) return null;
         const start = parseRouteClock(route["Start Time"] || route.start_time);
         let end = parseRouteClock(route["End Time"] || route.end_time);
@@ -3527,9 +3845,8 @@
       }
 
       function getRestingLaplandText() {
-        const todayStr = new Date().toISOString().slice(0, 10);
         const routes = AppState.vars.latestApiData?.routes || [];
-        const todayRoute = routes.find(r => r.date === todayStr);
+        const todayRoute = AppState.vars.todayRoute || selectActiveTrackerRoute(routes);
 
         if (todayRoute) {
           const pinEta = getScheduledPinEtaText();
@@ -5397,14 +5714,21 @@
                 AppState.vars.lastSettingsFetch = now;
 
                 // Auto-sync routes & dismiss Santa's Workshop countdown if today's route becomes active
-                const todayStr = new Date().toISOString().slice(0, 10);
                 const currentRoutes = AppState.vars.latestApiData?.routes || [];
-                const matchingTodayRoute = currentRoutes.find(r => r.date === todayStr);
+                const ls = AppState.vars.latestApiData?.live_sleigh || {};
+                const payloadLiveRouteId = ls.is_fresh ? (ls.route_id || ls.active_route_id) : (ls.active_route_id || AppState.vars.latestApiData?.table?.active_route_id || null);
+                const matchingTodayRoute = selectActiveTrackerRoute(currentRoutes, {
+                  liveRouteId: payloadLiveRouteId,
+                  isGpsFresh: Boolean(ls.is_fresh),
+                  allowEndedTodayFallback: false
+                });
 
+                AppState.vars.todayRoute = matchingTodayRoute;
                 if (matchingTodayRoute) {
-                  AppState.vars.todayRoute = matchingTodayRoute;
-                  if (!AppState.vars.activeRoute || AppState.vars.activeRoute.id !== matchingTodayRoute.id) {
-                    AppState.vars.activeRoute = matchingTodayRoute;
+                  if (!AppState.flags.isDriver && !AppState.flags.isDemo && !AppState.vars.manualRouteId) {
+                    if (!AppState.vars.activeRoute || String(AppState.vars.activeRoute.id) !== String(matchingTodayRoute.id)) {
+                      await switchActiveRoute(matchingTodayRoute, { fitBounds: !AppState.lastFix });
+                    }
                   }
                   const wsOverlay = document.getElementById('workshopOverlay');
                   if (wsOverlay && (wsOverlay.style.display === 'flex' || wsOverlay.style.display === 'block')) {
@@ -5523,6 +5847,26 @@
           const lastKnownLat = data.lat || AppState.lastFix?.lat;
           const lastKnownLng = data.lng || AppState.lastFix?.lng;
           const isBlackspotHold = !isFresh && age <= (15 * 60 * 1000) && lastKnownLat && lastKnownLng && lastKnownLat !== AppConfig.LOCATIONS.LAPLAND[0];
+
+          const liveRouteId = (isFresh ? (data.route_id || data.active_route_id) : data.active_route_id) || null;
+          if ((isFresh || isBlackspotHold) && liveRouteId && !AppState.flags.isDriver && !AppState.flags.isDemo && !AppState.vars.manualRouteId) {
+            if (String(AppState.vars.activeRoute?.id || '') !== String(liveRouteId)) {
+              let target = (AppState.vars.latestApiData?.routes || []).find(r => String(r.id) === String(liveRouteId));
+              if (!target && AppState.vars.dataUrl) {
+                try {
+                  const freshPayload = await Utils.loadJSON(AppState.vars.dataUrl);
+                  if (freshPayload && !freshPayload.error) {
+                    AppState.vars.latestApiData = normalizeApiData(freshPayload);
+                    AppState.vars.lastSettingsFetch = Date.now();
+                    target = (AppState.vars.latestApiData?.routes || []).find(r => String(r.id) === String(liveRouteId));
+                  }
+                } catch (e) {}
+              }
+              if (target) {
+                await switchActiveRoute(target, { fitBounds: false });
+              }
+            }
+          }
           
           if (AppState.flags.isKiosk) { 
             AppState.dom.kioskBanner.classList.toggle("live", isFresh || isBlackspotHold); 
@@ -6402,6 +6746,87 @@
           navBtn.type = "button";
           navBtn.innerHTML = "START SAT-NAV & BEACON";
           document.body.appendChild(navBtn);
+
+          let _activeDriverTransmit = null;
+          let _sortedDriverRoutes = [];
+
+          const sortDriverRoutesList = (routesList) => {
+            const { todayIso } = getTrackerTodayIso();
+            return (Array.isArray(routesList) ? routesList : []).slice().sort((a, b) => {
+              const aToday = a?.date === todayIso ? 0 : 1;
+              const bToday = b?.date === todayIso ? 0 : 1;
+              if (aToday !== bToday) return aToday - bToday;
+              const dCmp = String(a?.date || '').localeCompare(String(b?.date || ''));
+              if (dCmp !== 0) return dCmp;
+              return parseTrackerClockMin(a?.start_time || a?.['Start Time'], 18 * 60) - parseTrackerClockMin(b?.start_time || b?.['Start Time'], 18 * 60);
+            });
+          };
+
+          const formatDriverRouteOption = (r) => {
+            const { todayIso } = getTrackerTodayIso();
+            const isToday = r?.date === todayIso;
+            const timePart = (r?.start_time || r?.end_time) ? `${r.start_time || ''}${r.end_time ? `–${r.end_time}` : ''}` : '';
+            const dayTag = isToday ? 'Tonight' : (r?.date || '');
+            const doneTag = isTrackerRouteClosed(r) ? ' [Done]' : '';
+            const meta = [dayTag, timePart].filter(Boolean).join(' ');
+            return `${r?.name || r?.routeName || 'Route'}${meta ? ` (${meta})` : ''}${doneTag}`;
+          };
+
+          const populateDriverSelectOptions = (selEl, sortedRoutes, currentId, compact = false) => {
+            if (!selEl) return;
+            selEl.innerHTML = '';
+            sortedRoutes.forEach((r) => {
+              const opt = document.createElement('option');
+              opt.value = String(r.id || '');
+              opt.textContent = compact
+                ? `${r.name || r.routeName || 'Route'}${isTrackerRouteClosed(r) ? ' ✓' : ''}`
+                : formatDriverRouteOption(r);
+              if (currentId && String(r.id) === String(currentId)) opt.selected = true;
+              selEl.appendChild(opt);
+            });
+          };
+
+          const applyDriverSelectedRouteId = async (nextRouteId, notifyToast = true) => {
+            const target = _sortedDriverRoutes.find(r => String(r.id) === String(nextRouteId))
+              || (AppState.vars.latestApiData?.routes || []).find(r => String(r.id) === String(nextRouteId));
+            if (!target) return false;
+            AppState.vars.manualRouteId = target.id;
+            await switchActiveRoute(target, { fitBounds: !AppState.flags.beaconActive });
+            if (notifyToast) showToast(`🛷 Route set to ${target.name || target.routeName || 'Selected Route'}`);
+            if (AppState.flags.beaconActive && typeof _activeDriverTransmit === 'function' && AppState.vars.lastDriverFix) {
+              _activeDriverTransmit(AppState.vars.lastDriverFix.lat, AppState.vars.lastDriverFix.lng, AppState.vars.lastDriverSpeedMph || 0, AppState.vars.lastDriverRoadName || '');
+            }
+            return true;
+          };
+
+          window.__setupDriverRouteSelector = (routesList, selectedRoute) => {
+            _sortedDriverRoutes = sortDriverRoutesList(routesList);
+            if (_sortedDriverRoutes.length === 0) return;
+            let bar = document.getElementById('driverRouteBar');
+            if (!bar) {
+              bar = document.createElement('div');
+              bar.id = 'driverRouteBar';
+              bar.innerHTML = '<label for="driverRouteSelect">🛷 Route</label><select id="driverRouteSelect" aria-label="Select active sleigh route"></select>';
+              document.body.appendChild(bar);
+              const sel = bar.querySelector('#driverRouteSelect');
+              if (sel) {
+                sel.addEventListener('change', () => applyDriverSelectedRouteId(sel.value, true));
+              }
+            }
+            const sel1 = document.getElementById('driverRouteSelect');
+            const sel2 = document.getElementById('driverDockRouteSelect');
+            const activeId = selectedRoute?.id || AppState.vars.activeRoute?.id || _sortedDriverRoutes[0]?.id || '';
+            populateDriverSelectOptions(sel1, _sortedDriverRoutes, activeId, false);
+            populateDriverSelectOptions(sel2, _sortedDriverRoutes, activeId, true);
+            bar.classList.add('ready');
+          };
+
+          window.addEventListener('message', (e) => {
+            if (!e.data || typeof e.data !== 'object') return;
+            if (e.data.type === 'turbosanta-driver-select-route' && e.data.routeId) {
+              applyDriverSelectedRouteId(e.data.routeId, true);
+            }
+          });
           
           const BeaconDB = { db: null, sent: 0, depth: 0, init: () => new Promise((resolve) => { const req = indexedDB.open("TurboBeacon", 1); req.onupgradeneeded = e => { if(!e.target.result.objectStoreNames.contains("q")) e.target.result.createObjectStore("q", {keyPath:"id", autoIncrement:true}); }; req.onsuccess = () => { BeaconDB.db = req.result; resolve(); }; req.onerror = () => resolve(); }), add: (p) => new Promise(res => { if(!BeaconDB.db) return res(); const tx = BeaconDB.db.transaction("q","readwrite"); tx.objectStore("q").add({p, t:Date.now()}); tx.oncomplete=()=>{ BeaconDB.updateUI(); res(); }; }), getAll: () => new Promise(res => { if(!BeaconDB.db) return res([]); const tx = BeaconDB.db.transaction("q","readonly"); const req = tx.objectStore("q").getAll(); req.onsuccess=()=>res(req.result||[]); }), del: (id) => new Promise(res => { if(!BeaconDB.db) return res(); const tx = BeaconDB.db.transaction("q","readwrite"); tx.objectStore("q").delete(id); tx.oncomplete=res; }), updateUI: async () => { if(!BeaconDB.db) return; BeaconDB.depth = (await BeaconDB.getAll()).length; const qEl = document.getElementById('txQueued'); if(qEl) qEl.textContent = BeaconDB.depth; const pill = document.getElementById('txPill'); if(pill) { if (BeaconDB.depth > 0) { pill.style.borderColor = "var(--primary)"; pill.style.color = "var(--primary)"; document.getElementById('txState').textContent = "BUFFERING"; } else { pill.style.borderColor = "#00e676"; pill.style.color = "#00e676"; document.getElementById('txState').textContent = "LIVE"; } } }, flush: async (url) => { if (BeaconDB.depth === 0 || !navigator.onLine) return; const items = await BeaconDB.getAll(); if (!items.length) return; items.sort((a,b) => a.t - b.t); const bSec = loadDriverSecret(AppState.vars.tableSlug); for (const it of items) { if (Date.now() - it.t > 90*60*1000) { await BeaconDB.del(it.id); continue; } try { const r = await fetch(url, { method:"PUT", headers:{"Content-Type":"application/json", "Authorization": `Bearer ${bSec}`}, body:JSON.stringify({ ...it.p, pin: bSec, secret: bSec }) }); if (r.ok) { await BeaconDB.del(it.id); BeaconDB.sent++; document.getElementById('txSent').textContent = BeaconDB.sent; } else break; } catch { break; } } BeaconDB.updateUI(); } };
           
@@ -6548,6 +6973,17 @@
             stopBtn.title = "Stop live GPS tracking and end route";
             stopBtn.style.cssText = "background:rgba(211, 28, 28, 0.9); border:2px solid #ff6b6b; color:#fff; font-weight:800; box-shadow:0 4px 16px rgba(0,0,0,0.6); cursor:pointer; font-family:'Open Sans',sans-serif;";
 
+            const dockRoutes = _sortedDriverRoutes.length ? _sortedDriverRoutes : sortDriverRoutesList(AppState.vars.latestApiData?.routes || []);
+            if (dockRoutes.length > 1) {
+              const dockRouteSel = document.createElement("select");
+              dockRouteSel.id = "driverDockRouteSelect";
+              dockRouteSel.title = "Switch active route";
+              dockRouteSel.setAttribute("aria-label", "Switch active route");
+              populateDriverSelectOptions(dockRouteSel, dockRoutes, AppState.vars.activeRoute?.id || dockRoutes[0]?.id, true);
+              dockRouteSel.onchange = () => applyDriverSelectedRouteId(dockRouteSel.value, true);
+              controlDock.appendChild(dockRouteSel);
+            }
+
             controlDock.appendChild(txPill);
             controlDock.appendChild(pauseBtn);
             controlDock.appendChild(stopBtn);
@@ -6621,6 +7057,8 @@
               if (isBeaconPaused || !AppState.flags.beaconActive) return;
               AppState.vars.lastTxTime = Date.now();
               const cleanRoad = LiveRoadResolver.clean(roadName);
+              AppState.vars.lastDriverSpeedMph = speedMph;
+              AppState.vars.lastDriverRoadName = cleanRoad;
               const beaconToken = secret || loadDriverSecret(AppState.vars.tableSlug);
               const activeRId = AppState.vars.activeRoute?.id || AppState.vars.todayRoute?.id || null;
               const payload = {
@@ -6653,6 +7091,7 @@
                 updateDriverControlUI();
               }
             }
+            _activeDriverTransmit = transmitDriverFix;
 
             let gpsWatchId = navigator.geolocation.watchPosition(async (pos) => {
               if (!AppState.flags.beaconActive) return;
@@ -6868,6 +7307,22 @@
                 }
               } catch (e) {}
 
+              const currentActiveRoute = AppState.vars.activeRoute || AppState.vars.todayRoute;
+              const { todayIso: ukToday } = getTrackerTodayIso();
+              const sameDayNext = _sortedDriverRoutes.find(r =>
+                r &&
+                r.date === ukToday &&
+                String(r.id) !== String(currentActiveRoute?.id || '') &&
+                !isTrackerRouteClosed(r)
+              );
+              let completeRouteId = '';
+              if (currentActiveRoute && sameDayNext) {
+                const markDone = confirm(
+                  `Mark "${currentActiveRoute.name || currentActiveRoute.routeName || 'this route'}" as Completed so the live radar moves on to "${sameDayNext.name || sameDayNext.routeName}"?`
+                );
+                if (markDone) completeRouteId = String(currentActiveRoute.id || '');
+              }
+
               const beaconToken = secret || loadDriverSecret(AppState.vars.tableSlug);
               try {
                 await fetch(gpsLoggerUrl, {
@@ -6876,15 +7331,34 @@
                     "Content-Type": "application/json",
                     "Authorization": `Bearer ${beaconToken}`
                   },
-                  body: JSON.stringify({ secret: beaconToken, pin: beaconToken })
+                  body: JSON.stringify({
+                    secret: beaconToken,
+                    pin: beaconToken,
+                    ...(completeRouteId ? { complete_route_id: completeRouteId } : {})
+                  })
                 });
               } catch (e) {}
 
               navBtn.textContent = "START SAT-NAV & BEACON";
               navBtn.style.display = "block";
-              AppState.dom.statusBox.textContent = "Tracking Stopped (Safe to Close)";
-              AppState.dom.statusBox.style.color = "var(--text-dim)";
-              showToast("⏹ Live GPS tracking stopped — safe to close tab");
+              if (completeRouteId && currentActiveRoute) {
+                currentActiveRoute.status = 'Completed';
+                if (sameDayNext) {
+                  window.__setupDriverRouteSelector(_sortedDriverRoutes, sameDayNext);
+                  await applyDriverSelectedRouteId(sameDayNext.id, false);
+                  AppState.dom.statusBox.textContent = `Completed — Next up: ${sameDayNext.name || sameDayNext.routeName}`;
+                  AppState.dom.statusBox.style.color = "var(--primary)";
+                  showToast(`✅ Completed! Ready for ${sameDayNext.name || sameDayNext.routeName}`);
+                } else {
+                  AppState.dom.statusBox.textContent = "Route Completed (Safe to Close)";
+                  AppState.dom.statusBox.style.color = "var(--text-dim)";
+                  showToast("⏹ Route marked completed — safe to close tab");
+                }
+              } else {
+                AppState.dom.statusBox.textContent = "Tracking Stopped (Safe to Close)";
+                AppState.dom.statusBox.style.color = "var(--text-dim)";
+                showToast("⏹ Live GPS tracking stopped — safe to close tab");
+              }
             };
           };
         }
@@ -7017,22 +7491,35 @@
         AppState.vars.firebaseUrl = apiData.tracker?.firebase_url ? apiData.tracker.firebase_url.replace(/\/$/, "") : null;
         const settings = apiData.settings || {};
         AppState.vars.sleighName = settings.sleigh_display_name || "Santa Sleigh";
-        const today = new Date().toISOString().slice(0, 10);
+        const { todayIso: today } = getTrackerTodayIso();
         const allRoutes = apiData.routes || [];
-        const inProgressRoute = allRoutes.find(r => r.status === 'In Progress') || null;
-        const todayRoute = inProgressRoute || allRoutes.find(r => r.date === today) || null;
+        const initLiveRouteId = apiData.live_sleigh?.is_fresh
+          ? (apiData.live_sleigh?.route_id || apiData.live_sleigh?.active_route_id || apiData.table?.active_route_id || null)
+          : (apiData.live_sleigh?.active_route_id || apiData.table?.active_route_id || null);
+        const todayRoute = selectActiveTrackerRoute(allRoutes, {
+          liveRouteId: initLiveRouteId,
+          isGpsFresh: Boolean(apiData.live_sleigh?.is_fresh),
+          allowEndedTodayFallback: false
+        });
         const reqRoute = params.get("route");
         let route = null;
         if (reqRoute && allRoutes.length > 0) {
           route = allRoutes.find(r => String(r.id) === reqRoute || (r.routeName && r.routeName.toLowerCase().includes(reqRoute.toLowerCase()))) || null;
+          if (route) AppState.vars.manualRouteId = route.id;
         } else if (todayRoute) {
           route = todayRoute;
         } else if ((AppState.flags.isDriver || AppState.flags.isDemo) && allRoutes.length > 0) {
-          const upcoming = allRoutes.filter(r => r.date && r.date >= today).sort((a, b) => String(a.date).localeCompare(String(b.date)));
-          route = upcoming.find(r => r.gpxUrl || r.gpx_url) || allRoutes.find(r => r.gpxUrl || r.gpx_url) || allRoutes[0];
+          const openRoutes = allRoutes.filter(r => !isTrackerRouteClosed(r));
+          const upcoming = openRoutes
+            .filter(r => r.date && r.date >= today)
+            .sort((a, b) => String(a.date).localeCompare(String(b.date)) || (parseTrackerClockMin(a.start_time || a['Start Time'], 18 * 60) - parseTrackerClockMin(b.start_time || b['Start Time'], 18 * 60)));
+          route = upcoming.find(r => r.gpxUrl || r.gpx_url) || upcoming[0] || openRoutes.find(r => r.gpxUrl || r.gpx_url) || allRoutes.find(r => r.gpxUrl || r.gpx_url) || allRoutes[0];
         }
         AppState.vars.todayRoute = todayRoute;
         AppState.vars.activeRoute = route;
+        if (AppState.flags.isDriver && typeof window.__setupDriverRouteSelector === 'function') {
+          window.__setupDriverRouteSelector(allRoutes, route);
+        }
 
         if (!AppState.flags.isDriver && !AppState.flags.isKiosk && !todayRoute && !reqRoute && !AppState.flags.isDemo) {
             WorkshopManager.init(apiData.routes);
@@ -7705,23 +8192,8 @@
                 const routes = AppState.vars.latestApiData?.routes || apiData?.routes || [];
                 const target = routes.find(r => String(r.id) === rId);
                 if (target) {
-                  AppState.vars.activeRoute = target;
-                  const gUrl = target.gpxUrl || target.gpx_url;
-                  if (gUrl) {
-                    loadGpxRoute(gUrl).then(() => {
-                      if (AppState.flags.gpxLoaded && AppState.gpxRoute && AppState.gpxRoute.length > 0) {
-                        const allLatLngs = AppState.gpxRoute.map(p => [p.lat, p.lng]);
-                        if (AppState.dynamicRouteRemainingGlow) AppState.dynamicRouteRemainingGlow.setLatLngs(allLatLngs);
-                        if (AppState.dynamicRouteRemainingMain) AppState.dynamicRouteRemainingMain.setLatLngs(allLatLngs);
-                        if (AppState.dynamicRoutePastGlow) AppState.dynamicRoutePastGlow.setLatLngs([]);
-                        if (AppState.dynamicRoutePastMain) AppState.dynamicRoutePastMain.setLatLngs([]);
-                        if (AppState.map) {
-                          try { AppState.map.fitBounds(allLatLngs, { padding: [40, 40], maxZoom: 15 }); } catch(e){}
-                        }
-                      }
-                      if (typeof StopManager !== 'undefined') StopManager.renderMarkers();
-                    });
-                  }
+                  if (!e.data.auto) AppState.vars.manualRouteId = target.id;
+                  switchActiveRoute(target, { fitBounds: true });
                 }
               }
             });
@@ -8017,104 +8489,106 @@
             });
 
             mlMap.on('load', () => {
-              if (AppState.flags.gpxLoaded && AppState.gpxRoute && AppState.gpxRoute.length > 1) {
-                const coords = AppState.gpxRoute.map(p => [p.lng, p.lat]);
-                mlMap.addSource('gpx-route-remaining', {
-                  type: 'geojson',
-                  data: { type: 'Feature', geometry: { type: 'LineString', coordinates: coords } }
-                });
-                
-                mlMap.addSource('gpx-route-past', {
-                  type: 'geojson',
-                  data: { type: 'FeatureCollection', features: [] }
-                });
+              const initCoords = (AppState.flags.gpxLoaded && AppState.gpxRoute && AppState.gpxRoute.length > 1)
+                ? AppState.gpxRoute.map(p => [p.lng, p.lat])
+                : [];
+              mlMap.addSource('gpx-route-remaining', {
+                type: 'geojson',
+                data: initCoords.length >= 2
+                  ? { type: 'Feature', geometry: { type: 'LineString', coordinates: initCoords } }
+                  : { type: 'FeatureCollection', features: [] }
+              });
 
-                mlMap.addSource('sleigh-tail', {
-                  type: 'geojson',
-                  lineMetrics: true, 
-                  data: { type: 'Feature', geometry: { type: 'LineString', coordinates: [] } }
-                });
+              mlMap.addSource('gpx-route-past', {
+                type: 'geojson',
+                data: { type: 'FeatureCollection', features: [] }
+              });
 
-                mlMap.addSource('offroute-rejoin-line', {
-                  type: 'geojson',
-                  data: { type: 'FeatureCollection', features: [] }
-                });
+              mlMap.addSource('sleigh-tail', {
+                type: 'geojson',
+                lineMetrics: true,
+                data: { type: 'Feature', geometry: { type: 'LineString', coordinates: [] } }
+              });
 
-                mlMap.addSource('offroute-rejoin-target', {
-                  type: 'geojson',
-                  data: { type: 'FeatureCollection', features: [] }
-                });
-                
-                mlMap.addLayer({
-                  id: 'gpx-route-glow',
-                  type: 'line',
-                  source: 'gpx-route-remaining',
-                  layout: { 'line-cap': 'round', 'line-join': 'round' },
-                  paint: { 'line-color': '#ffd700', 'line-width': 12, 'line-opacity': 0.45, 'line-blur': 4 }
-                });
-                mlMap.addLayer({
-                  id: 'gpx-route-main',
-                  type: 'line',
-                  source: 'gpx-route-remaining',
-                  layout: { 'line-cap': 'round', 'line-join': 'round' },
-                  paint: { 'line-color': '#d31c1c', 'line-width': 6, 'line-opacity': 0.95 }
-                });
-                
-                mlMap.addLayer({
-                  id: 'gpx-route-past-glow',
-                  type: 'line',
-                  source: 'gpx-route-past',
-                  layout: { 'line-cap': 'round', 'line-join': 'round' },
-                  paint: { 'line-color': '#ffd700', 'line-width': 12, 'line-opacity': 0.45, 'line-blur': 4 }
-                });
-                mlMap.addLayer({
-                  id: 'gpx-route-past',
-                  type: 'line',
-                  source: 'gpx-route-past',
-                  layout: { 'line-cap': 'round', 'line-join': 'round' },
-                  paint: { 'line-color': '#ffd700', 'line-width': 6, 'line-opacity': 0.95 }
-                });
+              mlMap.addSource('offroute-rejoin-line', {
+                type: 'geojson',
+                data: { type: 'FeatureCollection', features: [] }
+              });
 
-                mlMap.addLayer({
-                  id: 'sleigh-tail-layer',
-                  type: 'line',
-                  source: 'sleigh-tail',
-                  layout: { 'line-cap': 'round', 'line-join': 'round' },
-                  paint: { 
-                    'line-width': 8,
-                    'line-gradient': [
-                      'interpolate', ['linear'], ['line-progress'],
-                      0, 'rgba(251, 175, 51, 0)',
-                      1, '#FBAF33'
-                    ]
-                  }
-                });
+              mlMap.addSource('offroute-rejoin-target', {
+                type: 'geojson',
+                data: { type: 'FeatureCollection', features: [] }
+              });
 
-                mlMap.addLayer({
-                  id: 'offroute-rejoin-line-layer',
-                  type: 'line',
-                  source: 'offroute-rejoin-line',
-                  layout: { 'line-cap': 'round', 'line-join': 'round' },
-                  paint: {
-                    'line-color': '#38bdf8',
-                    'line-width': 5,
-                    'line-dasharray': [2, 2],
-                    'line-opacity': 0.95
-                  }
-                });
+              mlMap.addLayer({
+                id: 'gpx-route-glow',
+                type: 'line',
+                source: 'gpx-route-remaining',
+                layout: { 'line-cap': 'round', 'line-join': 'round' },
+                paint: { 'line-color': '#ffd700', 'line-width': 12, 'line-opacity': 0.45, 'line-blur': 4 }
+              });
+              mlMap.addLayer({
+                id: 'gpx-route-main',
+                type: 'line',
+                source: 'gpx-route-remaining',
+                layout: { 'line-cap': 'round', 'line-join': 'round' },
+                paint: { 'line-color': '#d31c1c', 'line-width': 6, 'line-opacity': 0.95 }
+              });
 
-                mlMap.addLayer({
-                  id: 'offroute-rejoin-target-layer',
-                  type: 'circle',
-                  source: 'offroute-rejoin-target',
-                  paint: {
-                    'circle-radius': 9,
-                    'circle-color': '#38bdf8',
-                    'circle-stroke-width': 3,
-                    'circle-stroke-color': '#ffffff'
-                  }
-                });
-              }
+              mlMap.addLayer({
+                id: 'gpx-route-past-glow',
+                type: 'line',
+                source: 'gpx-route-past',
+                layout: { 'line-cap': 'round', 'line-join': 'round' },
+                paint: { 'line-color': '#ffd700', 'line-width': 12, 'line-opacity': 0.45, 'line-blur': 4 }
+              });
+              mlMap.addLayer({
+                id: 'gpx-route-past',
+                type: 'line',
+                source: 'gpx-route-past',
+                layout: { 'line-cap': 'round', 'line-join': 'round' },
+                paint: { 'line-color': '#ffd700', 'line-width': 6, 'line-opacity': 0.95 }
+              });
+
+              mlMap.addLayer({
+                id: 'sleigh-tail-layer',
+                type: 'line',
+                source: 'sleigh-tail',
+                layout: { 'line-cap': 'round', 'line-join': 'round' },
+                paint: {
+                  'line-width': 8,
+                  'line-gradient': [
+                    'interpolate', ['linear'], ['line-progress'],
+                    0, 'rgba(251, 175, 51, 0)',
+                    1, '#FBAF33'
+                  ]
+                }
+              });
+
+              mlMap.addLayer({
+                id: 'offroute-rejoin-line-layer',
+                type: 'line',
+                source: 'offroute-rejoin-line',
+                layout: { 'line-cap': 'round', 'line-join': 'round' },
+                paint: {
+                  'line-color': '#38bdf8',
+                  'line-width': 5,
+                  'line-dasharray': [2, 2],
+                  'line-opacity': 0.95
+                }
+              });
+
+              mlMap.addLayer({
+                id: 'offroute-rejoin-target-layer',
+                type: 'circle',
+                source: 'offroute-rejoin-target',
+                paint: {
+                  'circle-radius': 9,
+                  'circle-color': '#38bdf8',
+                  'circle-stroke-width': 3,
+                  'circle-stroke-color': '#ffffff'
+                }
+              });
 
               if (AppState.gpxRoute && AppState.gpxRoute.length > 1) {
                 let minLat = Infinity, maxLat = -Infinity, minLng = Infinity, maxLng = -Infinity;

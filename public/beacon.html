@@ -449,13 +449,55 @@ async function boot() {
       const properName = tableParam.charAt(0).toUpperCase() + tableParam.slice(1);
       X.sleighName = `${properName} Santa Sleigh`;
 
-      // Auto-detect active route for tonight
+      // Auto-detect active route for tonight (supporting multiple routes on same day)
       try {
         const pRes = await fetch(`${BEACON_API_BASE}/api/payload?table=${encodeURIComponent(tableParam)}`);
         const pData = await pRes.json();
         X.routes = pData.routes || [];
-        const todayIso = new Date().toISOString().slice(0, 10);
-        const active = X.routes.find(r => r.status === 'In Progress') || X.routes.find(r => r.date === todayIso) || X.routes[0];
+        const ukParts = (() => {
+          try {
+            const parts = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/London', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).formatToParts(new Date());
+            const map = {};
+            for (const p of parts) if (p.type !== 'literal') map[p.type] = p.value;
+            const hh = parseInt(map.hour === '24' ? '0' : (map.hour || '0'), 10) || 0;
+            const mm = parseInt(map.minute || '0', 10) || 0;
+            return { todayIso: `${map.year}-${map.month}-${map.day}`, nowMin: hh * 60 + mm };
+          } catch {
+            const d = new Date();
+            return { todayIso: d.toISOString().slice(0, 10), nowMin: d.getUTCHours() * 60 + d.getUTCMinutes() };
+          }
+        })();
+        const parseMin = (hm, fb = 1080) => {
+          const m = String(hm || '').match(/^(\d{1,2}):(\d{2})/);
+          return m ? Math.min(1439, Math.max(0, parseInt(m[1], 10) * 60 + parseInt(m[2], 10))) : fb;
+        };
+        const isClosed = (r) => /completed|cancelled|canceled|postponed|finished|ended/i.test(String(r?.status_override || r?.status || ''));
+        const ls = pData?.live_sleigh || {};
+        const preferredId = ls.is_fresh ? (ls.route_id || ls.active_route_id) : (ls.active_route_id || pData?.table?.active_route_id || null);
+        let active = preferredId ? X.routes.find(r => String(r.id) === String(preferredId) && !isClosed(r)) : null;
+        if (!active) {
+          active = X.routes.find(r => !isClosed(r) && /^in progress$/i.test(String(r.status_override || r.status || '').trim()));
+        }
+        if (!active) {
+          const openToday = X.routes
+            .filter(r => r.date === ukParts.todayIso && !isClosed(r))
+            .sort((a, b) => parseMin(a.start_time) - parseMin(b.start_time));
+          if (openToday.length > 0) {
+            active = openToday.find((r, i) => {
+              const sM = parseMin(r.start_time);
+              const eM = parseMin(r.end_time, sM + 120);
+              const cutoff = i < openToday.length - 1 ? (eM > sM ? eM : sM + 120) : ((eM > sM ? eM : sM + 120) + 45);
+              return ukParts.nowMin < cutoff;
+            }) || openToday[openToday.length - 1];
+          }
+        }
+        if (!active) {
+          active = X.routes
+            .filter(r => !isClosed(r) && (!r.date || r.date >= ukParts.todayIso))
+            .sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')) || (parseMin(a.start_time) - parseMin(b.start_time)))[0]
+            || X.routes.find(r => !isClosed(r))
+            || X.routes[0];
+        }
         if (active) {
           X.routeId = active.id;
           X.routeName = active.name || active.routeName;
@@ -534,7 +576,13 @@ function buildUI() {
       <span style="color:var(--dim); font-weight:700;">🛷 ROUTE:</span>
       <select id="BeaconRouteSelect" style="background:var(--card); color:var(--gold); border:1px solid var(--border); border-radius:6px; padding:4px 8px; font-weight:700; font-size:12px; max-width:70%; outline:none;">
         ${(X.routes && X.routes.length > 0)
-          ? X.routes.map(r => `<option value="${r.id}" ${r.id === X.routeId ? 'selected' : ''}>${r.name || r.routeName}</option>`).join('')
+          ? X.routes.map(r => {
+              const esc = s => String(s || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+              const isDone = /completed|cancelled|canceled|postponed|finished|ended/i.test(String(r.status_override || r.status || ''));
+              const timeMeta = r.date ? `${r.date}${r.start_time ? ` ${r.start_time}${r.end_time ? `-${r.end_time}` : ''}` : ''}` : (r.start_time || '');
+              const label = `${r.name || r.routeName || 'Route'}${timeMeta ? ` (${timeMeta})` : ''}${isDone ? ' [Done]' : ''}`;
+              return `<option value="${esc(r.id)}" ${String(r.id) === String(X.routeId) ? 'selected' : ''}>${esc(label)}</option>`;
+            }).join('')
           : '<option value="">General Sleigh Run</option>'
         }
       </select>
@@ -633,6 +681,9 @@ function buildUI() {
       X.routeId = bRouteSel.value || null;
       X.routeName = bRouteSel.options[bRouteSel.selectedIndex]?.text || '';
       L(`🛷 Route set to: ${X.routeName}`, "g");
+      if (X.running && window._lastPayload) {
+        putFix({ ...window._lastPayload, route_id: X.routeId || null, ts: new Date().toISOString() });
+      }
     };
   }
   _("Cc").onclick = () => { _("CashMsg").style.display = "none"; _("CashM").classList.add("open"); };
@@ -1051,9 +1102,35 @@ async function broadcastBeaconStatus(type) {
       L(announcement ? `📢 ${type.toUpperCase()}: Broadcast sent to public site` : "Cleared live announcement", "g");
       if (stEl) stEl.textContent = type === 'clear' ? "NORMAL" : type.toUpperCase();
       if (clrBtn) clrBtn.style.display = type === 'clear' ? "none" : "block";
-      if (type === 'finished' && X.running) {
-        toggleBeacon();
-        setTimeout(() => { if (_("CashM")) _("CashM").classList.add("open"); }, 600);
+      if (type === 'finished') {
+        const finishedId = X.routeId ? String(X.routeId) : '';
+        if (finishedId && X.url && X.url.includes('/api/telemetry')) {
+          try {
+            await fetch(X.url, {
+              method: "DELETE",
+              headers: { "Content-Type": "application/json", "Authorization": `Bearer ${bSecret}` },
+              body: JSON.stringify({ complete_route_id: finishedId, secret: bSecret, pin: bSecret })
+            });
+          } catch (e) {}
+          const finishedObj = (X.routes || []).find(r => String(r.id) === finishedId);
+          if (finishedObj) finishedObj.status = 'Completed';
+          const todayIso = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London' }).format(new Date());
+          const nextToday = (X.routes || []).find(r =>
+            r && r.date === todayIso && String(r.id) !== finishedId &&
+            !/completed|cancelled|canceled|postponed|finished|ended/i.test(String(r.status_override || r.status || ''))
+          );
+          if (nextToday) {
+            X.routeId = nextToday.id;
+            X.routeName = nextToday.name || nextToday.routeName || '';
+            const sel = _("BeaconRouteSelect");
+            if (sel) sel.value = String(nextToday.id);
+            L(`➡️ Next route ready: ${X.routeName}`, "g");
+          }
+        }
+        if (X.running) {
+          toggleBeacon();
+          setTimeout(() => { if (_("CashM")) _("CashM").classList.add("open"); }, 600);
+        }
       }
     } else {
       L(`Broadcast failed: HTTP ${res.status}`, "a");

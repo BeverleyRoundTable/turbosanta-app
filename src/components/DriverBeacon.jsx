@@ -10,6 +10,8 @@ export default function DriverBeacon({ session, onBack, onQuickAnnouncement }) {
   const [cockpitMode, setCockpitMode] = useState('satnav');
   const [broadcastToast, setBroadcastToast] = useState('');
   const [crewAlert, setCrewAlert] = useState('');
+  const [routes, setRoutes] = useState([]);
+  const [selectedRouteId, setSelectedRouteId] = useState('');
 
   // Standby Beacon Mode State
   const [isActive, setIsActive] = useState(false);
@@ -36,10 +38,13 @@ export default function DriverBeacon({ session, onBack, onQuickAnnouncement }) {
   const geoAbortRef = useRef(null);
   const geoSeqRef = useRef(0);
   const lastTxTsRef = useRef(0);
+  const selectedRouteIdRef = useRef('');
+  const satNavIframeRef = useRef(null);
+  const autoPickedRouteRef = useRef(false);
 
   const tableSlug = session?.tableSlug || session?.tableId || 'beverley';
   const tableName = session?.tableName || 'Santa Sleigh';
-  const satNavUrl = `/tracker.html?table=${encodeURIComponent(tableSlug)}&driver=1`;
+  const mountNavUrl = `/tracker.html?table=${encodeURIComponent(tableSlug)}&driver=1${selectedRouteId ? `&route=${encodeURIComponent(selectedRouteId)}` : ''}`;
 
   // Monitor Battery
   useEffect(() => {
@@ -59,9 +64,38 @@ export default function DriverBeacon({ session, onBack, onQuickAnnouncement }) {
     };
   }, []);
 
-  // Poll active Crew Alert from Lead Elf / Admin Portal
+  // Poll active Crew Alert & routes from Lead Elf / Admin Portal
   useEffect(() => {
     let cancelled = false;
+    autoPickedRouteRef.current = false;
+    const parseClockMin = (hm, fallbackMin = 18 * 60) => {
+      const m = String(hm || '').trim().match(/^(\d{1,2}):(\d{2})/);
+      if (!m) return fallbackMin;
+      const hh = parseInt(m[1], 10);
+      const mm = parseInt(m[2], 10);
+      return (isNaN(hh) || isNaN(mm)) ? fallbackMin : Math.max(0, Math.min(23 * 60 + 59, hh * 60 + mm));
+    };
+    const isClosed = (r) => {
+      const st = String(r?.status_override || r?.status || '').trim().toLowerCase();
+      return st.includes('completed') || st.includes('cancelled') || st.includes('canceled') || st.includes('postponed') || st.includes('finished') || st.includes('ended');
+    };
+    const pickBestDriverRoute = (payloadData) => {
+      const list = Array.isArray(payloadData?.routes) ? payloadData.routes : [];
+      if (list.length === 0) return null;
+      const ls = payloadData?.live_sleigh || {};
+      const preferredId = ls.is_fresh ? (ls.route_id || ls.active_route_id) : (ls.active_route_id || payloadData?.table?.active_route_id || null);
+      if (preferredId) {
+        const match = list.find(r => String(r.id) === String(preferredId));
+        if (match && !isClosed(match)) return match;
+      }
+      const inProg = list.find(r => !isClosed(r) && String(r.status_override || r.status || '').trim().toLowerCase() === 'in progress');
+      if (inProg) return inProg;
+      const todayIso = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London' }).format(new Date());
+      const upcomingOpen = list
+        .filter(r => !isClosed(r) && (!r.date || r.date >= todayIso))
+        .sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')) || (parseClockMin(a.start_time, 18 * 60) - parseClockMin(b.start_time, 18 * 60)));
+      return upcomingOpen[0] || list.find(r => !isClosed(r)) || list[0];
+    };
     const pollAlert = async () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       try {
@@ -70,6 +104,17 @@ export default function DriverBeacon({ session, onBack, onQuickAnnouncement }) {
         const data = await res.json();
         if (!cancelled) {
           setCrewAlert(String(data?.table?.crew_alert || '').trim());
+          const fetchedRoutes = Array.isArray(data?.routes) ? data.routes : [];
+          setRoutes(fetchedRoutes);
+          if (!autoPickedRouteRef.current && fetchedRoutes.length > 0) {
+            autoPickedRouteRef.current = true;
+            const best = pickBestDriverRoute(data);
+            if (best?.id) {
+              const nextId = String(best.id);
+              selectedRouteIdRef.current = nextId;
+              setSelectedRouteId(nextId);
+            }
+          }
         }
       } catch {}
     };
@@ -149,6 +194,7 @@ export default function DriverBeacon({ session, onBack, onQuickAnnouncement }) {
           lat: latVal,
           lng: lngVal,
           speed: speedVal,
+          route_id: selectedRouteIdRef.current || null,
           road_name: roadVal || '',
           roadName: roadVal || '',
           secret: beaconSecret
@@ -238,6 +284,51 @@ export default function DriverBeacon({ session, onBack, onQuickAnnouncement }) {
       }
     };
   }, [cockpitMode, isActive, tableSlug, playBeaconBeep, sessionToken]);
+
+  const handleDriverRouteChange = (nextRouteId) => {
+    const cleanId = String(nextRouteId || '');
+    selectedRouteIdRef.current = cleanId;
+    setSelectedRouteId(cleanId);
+    const chosen = routes.find(r => String(r.id) === cleanId);
+    if (cockpitMode === 'satnav' && satNavIframeRef.current?.contentWindow && cleanId) {
+      try {
+        satNavIframeRef.current.contentWindow.postMessage({
+          type: 'turbosanta-driver-select-route',
+          routeId: cleanId
+        }, '*');
+      } catch {}
+    } else if (cockpitMode === 'standby' && isActive && gpsStats.lat != null && gpsStats.lng != null) {
+      const beaconSecret = sessionToken || getAdminAuthToken(tableSlug) || '';
+      fetch(`https://turbosanta-api.beverley247.workers.dev/api/telemetry?table=${encodeURIComponent(tableSlug)}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${beaconSecret}`
+        },
+        body: JSON.stringify({
+          lat: gpsStats.lat,
+          lng: gpsStats.lng,
+          speed: gpsStats.speedMph || 0,
+          route_id: cleanId || null,
+          road_name: roadNameRef.current || '',
+          roadName: roadNameRef.current || '',
+          secret: beaconSecret
+        })
+      }).catch(() => {});
+    }
+    if (chosen) {
+      setBroadcastToast(`Active route switched to: ${chosen.name}`);
+      setTimeout(() => setBroadcastToast(''), 2500);
+    }
+  };
+
+  const todayUkIso = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London' }).format(new Date());
+  const sortedDriverRoutes = [...routes].sort((a, b) => {
+    const aToday = a?.date === todayUkIso ? 0 : 1;
+    const bToday = b?.date === todayUkIso ? 0 : 1;
+    if (aToday !== bToday) return aToday - bToday;
+    return String(a?.date || '').localeCompare(String(b?.date || '')) || String(a?.start_time || '').localeCompare(String(b?.start_time || ''));
+  });
 
   const triggerAnnouncement = (text) => {
     if (onQuickAnnouncement) {
@@ -364,7 +455,7 @@ export default function DriverBeacon({ session, onBack, onQuickAnnouncement }) {
           )}
 
           <a
-            href={satNavUrl}
+            href={mountNavUrl}
             target="_blank"
             rel="noopener noreferrer"
             style={{
@@ -387,6 +478,53 @@ export default function DriverBeacon({ session, onBack, onQuickAnnouncement }) {
           </a>
         </div>
       </header>
+
+      {/* Active Route Switcher Bar */}
+      {sortedDriverRoutes.length > 0 && (
+        <div style={{
+          background: '#11110f',
+          borderBottom: '1px solid rgba(255, 255, 255, 0.12)',
+          padding: '6px 12px',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: '8px',
+          flexShrink: 0,
+          zIndex: 49
+        }}>
+          <span style={{ fontSize: '11px', fontWeight: 800, color: 'var(--primary)', whiteSpace: 'nowrap', letterSpacing: '0.5px' }}>
+            🛷 ROUTE
+          </span>
+          <select
+            aria-label="Select active sleigh route"
+            value={selectedRouteId}
+            onChange={(e) => handleDriverRouteChange(e.target.value)}
+            style={{
+              flex: 1,
+              minWidth: 0,
+              background: '#1b1b18',
+              color: '#fff',
+              border: '1px solid rgba(255, 255, 255, 0.18)',
+              borderRadius: '7px',
+              padding: '5px 8px',
+              fontSize: '12px',
+              fontWeight: 700,
+              outline: 'none'
+            }}
+          >
+            {sortedDriverRoutes.map((r) => {
+              const st = String(r?.status_override || r?.status || '').trim().toLowerCase();
+              const isDone = st.includes('completed') || st.includes('cancelled') || st.includes('postponed');
+              const when = r?.date === todayUkIso ? `Tonight ${r.start_time || ''}${r.end_time ? `–${r.end_time}` : ''}` : `${r.date || ''} ${r.start_time || ''}`.trim();
+              return (
+                <option key={r.id} value={r.id}>
+                  {r.name}{when ? ` (${when.trim()})` : ''}{isDone ? ' [Done]' : ''}
+                </option>
+              );
+            })}
+          </select>
+        </div>
+      )}
 
       {/* Active Crew Alert Banner from Lead Elf */}
       {crewAlert && (
@@ -437,7 +575,8 @@ export default function DriverBeacon({ session, onBack, onQuickAnnouncement }) {
         <div style={{ flex: 1, minHeight: 0, position: 'relative', width: '100%', height: '100%', display: 'flex', flexDirection: 'column' }}>
           {/* Embedded Fullscreen MapLibre 3D Turn-by-Turn GPS Tracker */}
           <iframe
-            src={satNavUrl}
+            ref={satNavIframeRef}
+            src={`/tracker.html?table=${encodeURIComponent(tableSlug)}&driver=1`}
             title="TurboSanta Sat-Nav Turn-by-Turn Cockpit"
             style={{
               width: '100%',

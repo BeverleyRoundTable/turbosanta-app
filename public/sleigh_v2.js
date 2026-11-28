@@ -447,18 +447,54 @@
     return new Date(now.getFullYear(), now.getMonth(), now.getDate());
   }
 
+  function parseClockMinutes(hm, fallbackMin = 18 * 60) {
+    const m = String(hm || '').trim().match(/^(\d{1,2}):(\d{2})/);
+    if (!m) return fallbackMin;
+    const hh = parseInt(m[1], 10);
+    const mm = parseInt(m[2], 10);
+    if (isNaN(hh) || isNaN(mm)) return fallbackMin;
+    return Math.max(0, Math.min(23 * 60 + 59, hh * 60 + mm));
+  }
+
+  function getLiveRouteId() {
+    const ls = state.payload?.live_sleigh;
+    if (ls?.is_fresh) {
+      return ls.route_id || ls.active_route_id || state.payload?.table?.active_route_id || null;
+    }
+    return ls?.active_route_id || state.payload?.table?.active_route_id || null;
+  }
+
   function isRoutePostponed(route, idx) {
     if (state.simMode === 'rain' && idx === 0) return true;
     const st = String(route.status_override || route.status || '').toLowerCase();
-    return st.includes('postponed') || st.includes('cancelled') || st.includes('rain');
+    return st.includes('postponed') || st.includes('cancelled') || st.includes('canceled') || st.includes('rain');
   }
 
   function isRouteLive(route, idx) {
     if (state.simMode === 'live' && idx === 0) return true;
     if (state.simMode === 'rain' && idx === 0) return false;
-    const st = String(route.status_override || route.status || '').toLowerCase();
+    if (isRoutePostponed(route, idx)) return false;
+    const st = String(route.status_override || route.status || '').trim().toLowerCase();
+    if (st.includes('completed') || st.includes('finished') || st.includes('ended')) return false;
     if (st === 'in progress' || st === 'live' || st === 'active') return true;
-    if (isRouteToday(route) && state.payload?.live_sleigh?.is_fresh) return true;
+    if (state.payload?.live_sleigh?.is_fresh) {
+      const liveRouteId = getLiveRouteId();
+      if (liveRouteId) {
+        return String(route.id) === String(liveRouteId);
+      }
+      if (isRouteToday(route)) {
+        const nowMs = Date.now();
+        const openToday = state.routes
+          .map((r, i) => ({ r, i, sMin: parseClockMinutes(r.start_time, 18 * 60) }))
+          .filter(x => isRouteToday(x.r) && !isRoutePostponed(x.r, x.i) && !/completed|finished|ended/i.test(String(x.r.status_override || x.r.status || '')))
+          .sort((a, b) => a.sMin - b.sMin || a.i - b.i);
+        const bestToday = openToday.find((x, j) => {
+          const cutoff = getRouteEndTimestamp(x.r, j < openToday.length - 1);
+          return !cutoff || nowMs <= cutoff;
+        }) || openToday[openToday.length - 1];
+        return Boolean(bestToday && String(bestToday.r.id) === String(route.id));
+      }
+    }
     return false;
   }
 
@@ -469,7 +505,7 @@
     return d.getFullYear() === t.getFullYear() && d.getMonth() === t.getMonth() && d.getDate() === t.getDate();
   }
 
-  function getRouteEndTimestamp(route) {
+  function getRouteEndTimestamp(route, hasLaterToday = false) {
     const d = parseLocalRouteDate(route.date);
     if (!d) return null;
     const endTimeStr = String(route.end_time || '').trim();
@@ -480,23 +516,39 @@
       if (!isNaN(parts[1])) em = parts[1];
     }
     const endDt = new Date(d.getFullYear(), d.getMonth(), d.getDate(), eh, em, 0);
-    // Add 45-minute grace period after scheduled finish before auto-closing
-    return endDt.getTime() + (45 * 60 * 1000);
+    // When another route follows later on the same day, hand off right at scheduled end_time;
+    // otherwise keep the 45-minute grace period after scheduled finish.
+    return endDt.getTime() + (hasLaterToday ? 0 : (45 * 60 * 1000));
   }
 
   function isRouteCompleted(route, idx) {
     if (isRouteLive(route, idx) || isRoutePostponed(route, idx)) return false;
     const st = String(route.status_override || route.status || '').toLowerCase();
-    if (st === 'completed') return true;
+    if (st.includes('completed') || st.includes('finished') || st.includes('ended')) return true;
     const d = parseLocalRouteDate(route.date);
     if (!d) return false;
 
     // Past calendar day -> always completed
     if (d.getTime() < todayMidnight().getTime()) return true;
 
-    // Today's route: automatically completes once scheduled end_time (+ 45m grace) has passed and GPS is not transmitting
+    // Today's route: check if a later open route today exists or if live telemetry moved onto a later route
     if (isRouteToday(route)) {
-      const graceEnd = getRouteEndTimestamp(route);
+      const myStart = parseClockMinutes(route.start_time, 18 * 60);
+      const liveId = getLiveRouteId();
+      if (state.payload?.live_sleigh?.is_fresh && liveId && String(liveId) !== String(route.id)) {
+        const liveR = state.routes.find(x => String(x.id) === String(liveId));
+        if (liveR && isRouteToday(liveR) && parseClockMinutes(liveR.start_time, 18 * 60) >= myStart) {
+          return true;
+        }
+      }
+      const hasLaterToday = state.routes.some((other, oIdx) => {
+        if (oIdx === idx || !other || !isRouteToday(other) || isRoutePostponed(other, oIdx)) return false;
+        const oSt = String(other.status_override || other.status || '').toLowerCase();
+        if (oSt.includes('completed') || oSt.includes('finished') || oSt.includes('ended')) return false;
+        const oStart = parseClockMinutes(other.start_time, 18 * 60);
+        return oStart > myStart || (oStart === myStart && oIdx > idx);
+      });
+      const graceEnd = getRouteEndTimestamp(route, hasLaterToday);
       if (graceEnd && Date.now() > graceEnd) {
         return true;
       }
@@ -1109,7 +1161,8 @@
     });
 
     const routeObj = state.routes.find(r => String(r.id) === String(routeId));
-    const isLive = forceLive || (routeObj && isRouteLive(routeObj, 0));
+    const realIdx = routeObj ? state.routes.indexOf(routeObj) : -1;
+    const isLive = forceLive || (routeObj && isRouteLive(routeObj, realIdx >= 0 ? realIdx : 0));
 
     setMapStageTab(isLive ? 'tracker' : 'streets', {
       userAction: true,
@@ -1183,10 +1236,13 @@
 
   function findNextUpcomingRoute() {
     const upcoming = state.routes
-      .filter((r, idx) => !isRouteCompleted(r, idx))
-      .map(r => ({ r, d: parseLocalRouteDate(r.date) }))
-      .filter(x => x.d)
-      .sort((a, b) => a.d.getTime() - b.d.getTime());
+      .map((r, idx) => ({ r, idx, d: parseLocalRouteDate(r.date) }))
+      .filter(x => x.d && !isRouteCompleted(x.r, x.idx) && !isRoutePostponed(x.r, x.idx))
+      .sort((a, b) => {
+        const dDiff = a.d.getTime() - b.d.getTime();
+        if (dDiff !== 0) return dDiff;
+        return parseClockMinutes(a.r.start_time, 18 * 60) - parseClockMinutes(b.r.start_time, 18 * 60) || (a.idx - b.idx);
+      });
     return upcoming[0]?.r || null;
   }
 
