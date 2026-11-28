@@ -846,7 +846,7 @@
       </div>
       <div class="preview-video-box">
         <video id="preview-video" controls playsinline loop></video>
-        <img id="preview-image" style="display:none; max-width:100%; max-height:62vh; object-fit:contain; border-radius:8px;" alt="Social Graphic Preview" />
+        <img id="preview-image" style="display:none; width:auto; height:auto; max-width:100%; max-height:62vh; object-fit:contain; border-radius:8px;" alt="Social Graphic Preview" />
       </div>
       <div class="preview-actions">
         <button type="button" id="preview-next-route-btn" class="btn-tool">
@@ -2544,6 +2544,8 @@
           $('inp-sleigh-title').value = STATE.sleighTitle;
           $('inp-footer-url').value = STATE.footerUrl;
 
+          STATE.streets = Array.isArray(data?.streets) ? data.streets : [];
+
           const rawRoutes = Array.isArray(data?.routes) ? data.routes : [];
           const normalized = rawRoutes.map((r, idx) => ({
             id: String(r.id ?? idx),
@@ -2551,7 +2553,12 @@
             date: r.date || '',
             start_time: r.start_time || r['Start Time'] || '',
             end_time: r.end_time || r['End Time'] || '',
-            gpxUrl: String(r.gpx_url || r.gpxUrl || '').trim()
+            gpxUrl: String(r.gpx_url || r.gpxUrl || '').trim(),
+            streets: r.streets || '',
+            sponsors: Array.isArray(r.sponsors) ? r.sponsors : [],
+            sponsors_json: r.sponsors_json || null,
+            sponsor_name: r.sponsor_name || '',
+            planned_stops: Array.isArray(r.planned_stops) ? r.planned_stops : (Array.isArray(r.stops) ? r.stops : [])
           }));
 
           const withGpx = normalized.filter((r) => Boolean(r.gpxUrl));
@@ -2983,6 +2990,97 @@
         document.body.removeChild(a);
       }
 
+      function fitSingleLineFont(ctx, text, weight, startSize, minSize, family, maxWidth) {
+        const raw = String(text || '');
+        for (let sz = startSize; sz >= minSize; sz -= 1) {
+          ctx.font = `${weight} ${sz}px ${family}`;
+          if (ctx.measureText(raw).width <= maxWidth) {
+            return { fontSize: sz, text: raw };
+          }
+        }
+        ctx.font = `${weight} ${minSize}px ${family}`;
+        let truncated = raw;
+        while (truncated.length > 4 && ctx.measureText(truncated + '…').width > maxWidth) {
+          truncated = truncated.slice(0, -1);
+        }
+        return { fontSize: minSize, text: truncated === raw ? raw : `${truncated.trimEnd()}…` };
+      }
+
+      function wrapTextLines(ctx, text, maxWidth, maxLines = 2) {
+        const words = String(text || '').trim().split(/\s+/).filter(Boolean);
+        if (!words.length) return [];
+        const lines = [];
+        let current = '';
+        for (let i = 0; i < words.length; i += 1) {
+          const word = words[i];
+          const test = current ? `${current} ${word}` : word;
+          if (ctx.measureText(test).width <= maxWidth) {
+            current = test;
+          } else {
+            if (current) {
+              if (lines.length + 1 >= maxLines) {
+                let tail = `${current} ${words.slice(i).join(' ')}`;
+                while (tail.length > 4 && ctx.measureText(tail + '…').width > maxWidth) {
+                  tail = tail.slice(0, -1);
+                }
+                lines.push(`${tail.trimEnd()}…`);
+                return lines;
+              }
+              lines.push(current);
+              current = word;
+            } else {
+              let chunk = word;
+              while (chunk.length > 4 && ctx.measureText(chunk + '…').width > maxWidth) {
+                chunk = chunk.slice(0, -1);
+              }
+              lines.push(chunk === word ? chunk : `${chunk}…`);
+              if (lines.length >= maxLines) return lines;
+            }
+          }
+        }
+        if (current) lines.push(current);
+        return lines.slice(0, maxLines);
+      }
+
+      function drawImageCover(ctx, img, dx, dy, dw, dh) {
+        const sw = img.width || 1;
+        const sh = img.height || 1;
+        const srcRatio = sw / sh;
+        const dstRatio = dw / dh;
+        let sx = 0, sy = 0, sWidth = sw, sHeight = sh;
+        if (srcRatio > dstRatio) {
+          sWidth = sh * dstRatio;
+          sx = (sw - sWidth) / 2;
+        } else if (srcRatio < dstRatio) {
+          sHeight = sw / dstRatio;
+          sy = (sh - sHeight) / 2;
+        }
+        ctx.drawImage(img, sx, sy, sWidth, sHeight, dx, dy, dw, dh);
+      }
+
+      function resolveGraphicRouteSponsor(route) {
+        if (route) {
+          if (Array.isArray(route.sponsors) && route.sponsors.length > 0 && route.sponsors[0]?.name) {
+            return String(route.sponsors[0].name).replace(/\s+/g, ' ').trim();
+          }
+          if (route.sponsors_json) {
+            try {
+              const parsed = typeof route.sponsors_json === 'string' ? JSON.parse(route.sponsors_json) : route.sponsors_json;
+              if (Array.isArray(parsed) && parsed[0]?.name) {
+                return String(parsed[0].name).replace(/\s+/g, ' ').trim();
+              }
+            } catch (_) {}
+          }
+          if (route.sponsor_name && String(route.sponsor_name).trim()) {
+            return String(route.sponsor_name).replace(/\s+/g, ' ').trim();
+          }
+        }
+        if (STATE.settings?.headline_sponsor_name && String(STATE.settings.headline_sponsor_name).trim()) {
+          return String(STATE.settings.headline_sponsor_name).replace(/\s+/g, ' ').trim();
+        }
+        return '';
+      }
+
       async function exportSocialGraphicPng() {
         if (STATE.isExporting || STATE.points.length < 2) {
           showToast('Please wait for route map to finish loading.');
@@ -2995,27 +3093,23 @@
         const bar = $('encoding-bar');
         const stats = $('encoding-stats');
         const sub = $('encoding-sub');
+        const stageFrame = $('stage-frame');
+        const prevFrameW = stageFrame ? stageFrame.style.width : '';
+        const prevFrameH = stageFrame ? stageFrame.style.height : '';
+
         if (bar) bar.style.width = '30%';
         if (stats) stats.textContent = 'Rendering 1080×1350 Canvas...';
         if (sub) sub.textContent = 'Capturing high-res map and laying out tonight’s street post';
         if (backdrop) backdrop.classList.add('active');
 
         try {
-          // 1. Fit map to route bounds
-          if (STATE.bounds) {
-            map.fitBounds(STATE.bounds, { padding: 40, animate: false });
-          }
-          await waitForMapTilesAndRender(900);
-
-          if (bar) bar.style.width = '65%';
-
           const W = 1080, H = 1350;
           const compCanvas = document.createElement('canvas');
           compCanvas.width = W;
           compCanvas.height = H;
           const ctx = compCanvas.getContext('2d');
 
-          // 2. Background Carbon Gradient
+          // 1. Background Carbon Gradient + Subtle Gold Frame
           const bgGrad = ctx.createRadialGradient(W / 2, H * 0.35, 100, W / 2, H / 2, 850);
           bgGrad.addColorStop(0, '#191e2b');
           bgGrad.addColorStop(0.6, '#0f121a');
@@ -3023,18 +3117,15 @@
           ctx.fillStyle = bgGrad;
           ctx.fillRect(0, 0, W, H);
 
-          // Subtle Gold Outer Frame
           ctx.save();
           ctx.strokeStyle = 'rgba(251, 175, 51, 0.45)';
           ctx.lineWidth = 3;
           ctx.strokeRect(20, 20, W - 40, H - 40);
-
           ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
           ctx.lineWidth = 1;
           ctx.strokeRect(26, 26, W - 52, H - 52);
           ctx.restore();
 
-          // Sparkles in corners
           const sparkles = [
             { x: 45, y: 45 }, { x: W - 45, y: 45 }, { x: 55, y: H - 55 }, { x: W - 55, y: H - 55 },
             { x: 140, y: 80 }, { x: W - 140, y: 80 }
@@ -3046,79 +3137,165 @@
             ctx.fill();
           });
 
-          // 3. Header: Official Table Brand Strip
-          const tableTitle = (STATE.settings?.sleigh_display_name || (STATE.tableSlug.toUpperCase() + ' ROUND TABLE SANTA SLEIGH')).toUpperCase();
+          // 2. Resolve Route Metadata, Streets & Dynamic Vertical Budget
           const route = STATE.activeRoute || {};
-          const routeName = (route.name || STATE.routeTitle || "Tonight's Route").toUpperCase();
+          const tableTitle = (STATE.settings?.sleigh_display_name || (STATE.tableSlug.toUpperCase() + ' ROUND TABLE SANTA SLEIGH')).replace(/\s+/g, ' ').trim().toUpperCase();
+          const routeName = (route.name || STATE.routeTitle || "Tonight's Route").replace(/\s+/g, ' ').trim().toUpperCase();
 
-          // Logo / Crest
           let logoImg = STATE.icons?.logo || STATE.icons?.live;
           if (logoImg && logoImg.width > 0) {
             ctx.save();
             ctx.beginPath();
-            ctx.arc(95, 95, 40, 0, Math.PI * 2);
+            ctx.arc(95, 86, 38, 0, Math.PI * 2);
             ctx.closePath();
             ctx.clip();
-            ctx.drawImage(logoImg, 55, 55, 80, 80);
+            ctx.drawImage(logoImg, 57, 48, 76, 76);
             ctx.restore();
             ctx.strokeStyle = '#FBAF33';
             ctx.lineWidth = 3;
             ctx.beginPath();
-            ctx.arc(95, 95, 41, 0, Math.PI * 2);
+            ctx.arc(95, 86, 39, 0, Math.PI * 2);
             ctx.stroke();
           }
 
-          // Table Brand Name
-          ctx.fillStyle = '#FBAF33';
-          ctx.font = '700 22px "Eurostile", sans-serif';
           ctx.textAlign = 'left';
-          ctx.fillText(tableTitle, 155, 78);
+          const fittedBrand = fitSingleLineFont(ctx, tableTitle, '700', 22, 13, '"Eurostile", sans-serif', 865);
+          ctx.fillStyle = '#FBAF33';
+          ctx.font = `700 ${fittedBrand.fontSize}px "Eurostile", sans-serif`;
+          ctx.fillText(fittedBrand.text, 152, 74);
 
           ctx.fillStyle = 'rgba(255, 255, 255, 0.6)';
           ctx.font = '700 13px "DM Mono", monospace';
-          ctx.fillText('OFFICIAL COMMUNITY SANTA SLEIGH TOUR', 155, 102);
+          ctx.fillText('OFFICIAL COMMUNITY SANTA SLEIGH TOUR', 152, 98);
 
-          // Hero Headline: SANTA IS IN [ROUTE] TONIGHT!
+          // Hero Headline (auto-fit 36->25px on 1 line, else cleanly wrapped to 2 lines)
+          const hlText = `🎅 SANTA IS IN ${routeName} TONIGHT!`;
           ctx.fillStyle = '#FFFFFF';
-          ctx.font = '900 36px "Eurostile", sans-serif';
-          let displayHl = `🎅 SANTA IS IN ${routeName} TONIGHT!`;
-          if (ctx.measureText(displayHl).width > 960) {
-            ctx.font = '900 28px "Eurostile", sans-serif';
+          let hlFontSize = 36;
+          let hlLines = [];
+          for (let sz = 36; sz >= 25; sz -= 1) {
+            ctx.font = `900 ${sz}px "Eurostile", sans-serif`;
+            if (ctx.measureText(hlText).width <= 980) {
+              hlFontSize = sz;
+              hlLines = [hlText];
+              break;
+            }
           }
-          ctx.fillText(displayHl, 50, 160);
+          if (hlLines.length === 0) {
+            for (let sz = 28; sz >= 21; sz -= 1) {
+              ctx.font = `900 ${sz}px "Eurostile", sans-serif`;
+              const wrapped = wrapTextLines(ctx, hlText, 980, 2);
+              if (wrapped.length <= 2) {
+                hlFontSize = sz;
+                hlLines = wrapped;
+                break;
+              }
+            }
+            if (!hlLines.length) {
+              ctx.font = '900 21px "Eurostile", sans-serif';
+              hlLines = wrapTextLines(ctx, hlText, 980, 2);
+            }
+          }
+          ctx.font = `900 ${hlFontSize}px "Eurostile", sans-serif`;
+          const hlLineStep = Math.round(hlFontSize * 1.18);
+          let cursorY = 154;
+          hlLines.forEach((line, idx) => {
+            ctx.fillText(line, 50, cursorY + idx * hlLineStep);
+          });
+          cursorY += (hlLines.length - 1) * hlLineStep;
 
-          // Date & Time Pill
-          const dateStr = STATE.routeDateText || (route.date ? route.date : 'Tonight');
+          // Date & Time Pill (measure with exact Open Sans pill font!)
+          const friendlyDate = route.date ? formatShortRouteDate(route.date) : (STATE.routeDateText || 'Tonight');
           const timeStr = `${route.start_time || '18:00'} – ${route.end_time || '20:30'}`;
-          const dtText = `📅 ${dateStr}   •   ⏰ ${timeStr}   •   📍 Live GPS On Doorsteps`;
-          
+          const dtText = `📅 ${friendlyDate}   •   ⏰ ${timeStr}   •   📍 Live GPS On Doorsteps`;
+          const pillY = cursorY + 14;
+          ctx.font = '700 14px "Open Sans", sans-serif';
+          const pillW = Math.min(980, Math.round(ctx.measureText(dtText).width) + 38);
+
           ctx.fillStyle = 'rgba(251, 175, 51, 0.14)';
           ctx.strokeStyle = 'rgba(251, 175, 51, 0.35)';
           ctx.lineWidth = 1.5;
           ctx.beginPath();
-          ctx.roundRect(50, 178, Math.min(980, ctx.measureText(dtText).width + 36), 34, 17);
+          ctx.roundRect(50, pillY, pillW, 34, 17);
           ctx.fill();
           ctx.stroke();
 
           ctx.fillStyle = '#FBAF33';
-          ctx.font = '700 14px "Open Sans", sans-serif';
-          ctx.fillText(dtText, 68, 200);
+          ctx.fillText(dtText, 69, pillY + 22);
 
-          // 4. Map Container (width: 980, height: 480, at 50, 226)
-          const mapBoxX = 50, mapBoxY = 226, mapBoxW = 980, mapBoxH = 480;
+          // Resolve Streets List cleanly without duplicates
+          let streetList = [];
+          const pushStreet = (s) => {
+            const clean = String(s || '').trim();
+            if (clean && !streetList.some(existing => existing.toLowerCase() === clean.toLowerCase())) {
+              streetList.push(clean);
+            }
+          };
+          if (route.streets && typeof route.streets === 'string') {
+            route.streets.split(/[,;\n\r]+/).forEach(pushStreet);
+          }
+          if (streetList.length === 0 && Array.isArray(STATE.streets)) {
+            STATE.streets.filter(s => String(s.route_id) === String(route.id)).forEach(s => pushStreet(s.street_name || s.name));
+          }
+          if (streetList.length === 0 && Array.isArray(route.planned_stops) && route.planned_stops.length > 0) {
+            route.planned_stops.forEach(s => pushStreet(s.name));
+          }
+          if (streetList.length === 0 && Array.isArray(STATE.stops) && STATE.stops.length > 0) {
+            STATE.stops.forEach(s => pushStreet(s.name));
+          }
+
+          const hasOverflow = streetList.length > 16;
+          const visibleStreets = hasOverflow ? streetList.slice(0, 15) : streetList;
+          const hiddenCount = hasOverflow ? (streetList.length - 15) : 0;
+          const chipItems = visibleStreets.map(st => ({ text: st, isMore: false }));
+          if (hiddenCount > 0) {
+            chipItems.push({ text: `+ ${hiddenCount} MORE STREETS ON LIVE MAP TRACKER`, isMore: true });
+          } else if (chipItems.length === 0) {
+            chipItems.push({ text: 'Full street-by-street corridor shown on the live GPS radar map', isMore: true });
+          }
+
+          const cols = chipItems.length <= 1 ? 1 : 2;
+          const rows = Math.max(1, Math.ceil(chipItems.length / cols));
+          const streetsHeaderH = 34;
+          const streetsBlockH = streetsHeaderH + rows * 44;
+
+          const footerH = 192;
+          const footerY = H - 36 - footerH; // 1122
+          const mapBoxX = 50;
+          const mapBoxY = pillY + 48;
+          const mapBoxW = 980;
+          const mapBoxH = Math.max(430, Math.min(735, footerY - 24 - streetsBlockH - 22 - mapBoxY));
+
+          // 3. Resize Map Frame temporarily to exact mapBox aspect ratio so tiles never stretch
+          if (stageFrame) {
+            const capW = 980;
+            const capH = Math.round(capW * (mapBoxH / mapBoxW));
+            stageFrame.style.width = `${capW}px`;
+            stageFrame.style.height = `${capH}px`;
+            map.resize();
+          }
+
+          // Render complete GPX path on the map snapshot
+          if (STATE.points.length >= 2) {
+            updateRouteGeoJson(sampleRouteAtProgress(1), 1);
+          }
+          if (STATE.bounds) {
+            map.fitBounds(STATE.bounds, { padding: 48, bearing: 0, pitch: 0, animate: false });
+          }
+          await waitForMapTilesAndRender(1100);
+          if (bar) bar.style.width = '70%';
+
+          // 4. Draw Map Snapshot with aspect-safe Cover
           ctx.save();
           ctx.beginPath();
           ctx.roundRect(mapBoxX, mapBoxY, mapBoxW, mapBoxH, 16);
           ctx.clip();
-
-          // Draw the rendered WebGL map
           const mapCanvas = map.getCanvas();
-          ctx.drawImage(mapCanvas, 0, 0, mapCanvas.width, mapCanvas.height, mapBoxX, mapBoxY, mapBoxW, mapBoxH);
+          drawImageCover(ctx, mapCanvas, mapBoxX, mapBoxY, mapBoxW, mapBoxH);
           ctx.restore();
 
-          // Map Border
           ctx.save();
-          ctx.strokeStyle = 'rgba(251, 175, 51, 0.4)';
+          ctx.strokeStyle = 'rgba(251, 175, 51, 0.42)';
           ctx.lineWidth = 2.5;
           ctx.beginPath();
           ctx.roundRect(mapBoxX, mapBoxY, mapBoxW, mapBoxH, 16);
@@ -3126,146 +3303,169 @@
           ctx.restore();
 
           // Map Top-Right Badge
-          const liveDomain = STATE.liveUrl || `${STATE.tableSlug}.roundtablesantasleigh.co.uk`;
-          const radarText = `📡 LIVE RADAR: ${liveDomain}`;
+          const liveDomain = (STATE.liveUrl || `${STATE.tableSlug}.roundtablesantasleigh.co.uk`).trim();
+          const radarText = `LIVE RADAR: ${liveDomain}`;
           ctx.font = '800 12px "DM Mono", monospace';
           const rTextW = ctx.measureText(radarText).width;
+          const badgeW = Math.min(mapBoxW - 24, Math.round(rTextW + 38));
+          const badgeX = mapBoxX + mapBoxW - badgeW - 14;
+          const badgeY = mapBoxY + 14;
           ctx.fillStyle = 'rgba(13, 13, 11, 0.9)';
-          ctx.strokeStyle = 'rgba(251, 175, 51, 0.3)';
+          ctx.strokeStyle = 'rgba(251, 175, 51, 0.35)';
+          ctx.lineWidth = 1.2;
           ctx.beginPath();
-          ctx.roundRect(mapBoxX + mapBoxW - rTextW - 32, mapBoxY + 14, rTextW + 24, 28, 14);
+          ctx.roundRect(badgeX, badgeY, badgeW, 28, 14);
           ctx.fill();
           ctx.stroke();
 
           ctx.fillStyle = '#2ecc71';
           ctx.beginPath();
-          ctx.arc(mapBoxX + mapBoxW - rTextW - 20, mapBoxY + 28, 4, 0, Math.PI * 2);
+          ctx.arc(badgeX + 14, badgeY + 14, 4, 0, Math.PI * 2);
           ctx.fill();
 
-          ctx.fillStyle = '#fff';
-          ctx.fillText(radarText, mapBoxX + mapBoxW - rTextW - 10, mapBoxY + 32);
+          ctx.fillStyle = '#ffffff';
+          ctx.textAlign = 'left';
+          ctx.fillText(radarText, badgeX + 24, badgeY + 18);
 
-          // 5. Streets We're Visiting Tonight Panel (y: 724 to 1110)
-          let streetList = [];
-          if (route.streets && typeof route.streets === 'string') {
-            streetList = route.streets.split(/[,;\n\r]+/).map(s => s.trim()).filter(Boolean);
-          }
-          if (streetList.length === 0 && STATE.stops && STATE.stops.length > 0) {
-            streetList = STATE.stops.map(s => s.name).filter(Boolean);
-          }
-          if (streetList.length === 0 && Array.isArray(STATE.streets)) {
-            streetList = STATE.streets.filter(s => s.route_id === route.id).map(s => s.street_name || s.name).filter(Boolean);
-          }
-
-          const streetsPanelY = 724;
+          // 5. Streets We're Visiting Tonight Panel (Dynamically Positioned)
+          const streetsPanelY = mapBoxY + mapBoxH + 34;
           ctx.fillStyle = '#FBAF33';
           ctx.font = '800 20px "Eurostile", sans-serif';
           ctx.textAlign = 'left';
           ctx.fillText(`🏘️ STREETS WE'RE VISITING TONIGHT (${streetList.length || 'FULL TOUR'}):`, 50, streetsPanelY);
 
-          const colW = 475;
-          const maxChips = 16;
-          const displayStreets = streetList.slice(0, maxChips);
-          const hiddenCount = Math.max(0, streetList.length - maxChips);
-
-          displayStreets.forEach((st, idx) => {
-            const col = idx < 8 ? 0 : 1;
-            const row = idx % 8;
+          const colW = cols === 1 ? 980 : 475;
+          chipItems.forEach((item, idx) => {
+            const col = idx % cols;
+            const row = Math.floor(idx / cols);
             const x = 50 + col * (colW + 30);
             const y = streetsPanelY + 16 + row * 44;
 
-            ctx.fillStyle = 'rgba(255, 255, 255, 0.05)';
-            ctx.strokeStyle = 'rgba(255, 255, 255, 0.1)';
+            if (item.isMore) {
+              ctx.fillStyle = 'rgba(251, 175, 51, 0.12)';
+              ctx.strokeStyle = 'rgba(251, 175, 51, 0.35)';
+            } else {
+              ctx.fillStyle = 'rgba(255, 255, 255, 0.05)';
+              ctx.strokeStyle = 'rgba(255, 255, 255, 0.1)';
+            }
             ctx.lineWidth = 1;
             ctx.beginPath();
             ctx.roundRect(x, y, colW, 36, 8);
             ctx.fill();
             ctx.stroke();
 
-            // Festive red/gold bullet
-            ctx.fillStyle = '#d31c1c';
-            ctx.beginPath();
-            ctx.arc(x + 16, y + 18, 4, 0, Math.PI * 2);
-            ctx.fill();
-
-            ctx.fillStyle = '#eaeae5';
-            ctx.font = '700 14px "Open Sans", sans-serif';
-            let label = st;
-            if (ctx.measureText(label).width > colW - 40) {
-              while (label.length > 4 && ctx.measureText(label + '…').width > colW - 40) {
-                label = label.slice(0, -1);
-              }
-              label += '…';
+            if (!item.isMore) {
+              ctx.fillStyle = '#d31c1c';
+              ctx.beginPath();
+              ctx.arc(x + 16, y + 18, 4, 0, Math.PI * 2);
+              ctx.fill();
             }
-            ctx.fillText(label, x + 30, y + 23);
+
+            ctx.fillStyle = item.isMore ? '#FBAF33' : '#eaeae5';
+            ctx.font = item.isMore ? '800 13px "Open Sans", sans-serif' : '700 14px "Open Sans", sans-serif';
+            const textX = item.isMore ? x + 18 : x + 30;
+            const fittedChip = fitSingleLineFont(ctx, item.text, item.isMore ? '800' : '700', item.isMore ? 13 : 14, 12, '"Open Sans", sans-serif', colW - (textX - x) - 14);
+            ctx.fillText(fittedChip.text, textX, y + 23);
           });
 
-          if (hiddenCount > 0) {
-            const x = 50 + 1 * (colW + 30);
-            const y = streetsPanelY + 16 + 7 * 44;
-            ctx.fillStyle = 'rgba(251, 175, 51, 0.12)';
-            ctx.strokeStyle = 'rgba(251, 175, 51, 0.35)';
-            ctx.beginPath();
-            ctx.roundRect(x, y, colW, 36, 8);
-            ctx.fill();
-            ctx.stroke();
-
-            ctx.fillStyle = '#FBAF33';
-            ctx.font = '800 13px "Open Sans", sans-serif';
-            ctx.fillText(`+ ${hiddenCount} MORE STREETS ON LIVE MAP TRACKER`, x + 24, y + 23);
-          }
-
-          // 6. Footer / Sponsor & Live Tracker QR Section (y: 1118 to 1310)
-          const footerY = 1118, footerH = 190;
-          ctx.fillStyle = 'rgba(18, 21, 31, 0.9)';
-          ctx.strokeStyle = 'rgba(251, 175, 51, 0.35)';
+          // 6. Collision-Free Footer: Left Sponsor/Appeal | Divider | Right CTA + QR
+          ctx.fillStyle = 'rgba(18, 21, 31, 0.92)';
+          ctx.strokeStyle = 'rgba(251, 175, 51, 0.36)';
           ctx.lineWidth = 2;
           ctx.beginPath();
           ctx.roundRect(50, footerY, 980, footerH, 16);
           ctx.fill();
           ctx.stroke();
 
-          // Left: Route Sponsor or Charity banner
-          const sponsorList = Array.isArray(route.sponsors) && route.sponsors.length > 0 ? route.sponsors : [];
-          const mainSponsor = sponsorList[0] || (STATE.settings?.headline_sponsor_name ? { name: STATE.settings.headline_sponsor_name } : null);
+          // Divider separating Sponsor Left (x: 76..574) from CTA + QR Right (x: 612..1016)
+          const dividerX = 594;
+          ctx.save();
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.moveTo(dividerX, footerY + 24);
+          ctx.lineTo(dividerX, footerY + footerH - 24);
+          ctx.stroke();
+          ctx.restore();
 
-          if (mainSponsor && mainSponsor.name) {
+          // Left Column (strict maxWidth = 498px)
+          const leftX = 76;
+          const leftMaxW = 498;
+          const sponsorName = resolveGraphicRouteSponsor(route);
+
+          if (sponsorName) {
             ctx.fillStyle = '#FBAF33';
-            ctx.font = '800 14px "DM Mono", monospace';
-            ctx.fillText("TONIGHT'S ROUTE IS PROUDLY SPONSORED BY:", 80, footerY + 45);
+            ctx.font = '800 13px "DM Mono", monospace';
+            ctx.fillText("TONIGHT'S ROUTE IS PROUDLY SPONSORED BY:", leftX, footerY + 38);
+
+            const spUpper = sponsorName.toUpperCase();
+            let spFontSize = 24;
+            let spLines = [];
+            for (let sz = 25; sz >= 18; sz -= 1) {
+              ctx.font = `900 ${sz}px "Eurostile", sans-serif`;
+              if (ctx.measureText(spUpper).width <= leftMaxW) {
+                spFontSize = sz;
+                spLines = [spUpper];
+                break;
+              }
+            }
+            if (spLines.length === 0) {
+              for (let sz = 22; sz >= 16; sz -= 1) {
+                ctx.font = `900 ${sz}px "Eurostile", sans-serif`;
+                const wrapped = wrapTextLines(ctx, spUpper, leftMaxW, 2);
+                if (wrapped.length <= 2) {
+                  spFontSize = sz;
+                  spLines = wrapped;
+                  break;
+                }
+              }
+              if (!spLines.length) {
+                ctx.font = '900 16px "Eurostile", sans-serif';
+                spLines = wrapTextLines(ctx, spUpper, leftMaxW, 2);
+              }
+            }
 
             ctx.fillStyle = '#FFFFFF';
-            ctx.font = '900 30px "Eurostile", sans-serif';
-            ctx.fillText(mainSponsor.name.toUpperCase(), 80, footerY + 85);
+            ctx.font = `900 ${spFontSize}px "Eurostile", sans-serif`;
+            const spStep = Math.round(spFontSize * 1.18);
+            const spStartY = spLines.length === 1 ? footerY + 78 : footerY + 70;
+            spLines.forEach((line, idx) => {
+              ctx.fillText(line, leftX, spStartY + idx * spStep);
+            });
 
-            ctx.fillStyle = 'rgba(255, 255, 255, 0.7)';
-            ctx.font = '600 14px "Open Sans", sans-serif';
-            ctx.fillText('Thank you for fueling Santa & powering local charity grants!', 80, footerY + 115);
+            const afterSpY = spStartY + (spLines.length - 1) * spStep;
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
+            const subLine = fitSingleLineFont(ctx, 'Thank you for fueling Santa & powering local charity grants!', '600', 13.5, 11, '"Open Sans", sans-serif', leftMaxW);
+            ctx.fillText(subLine.text, leftX, afterSpY + 32);
+
             ctx.fillStyle = '#2ecc71';
-            ctx.font = '800 13px "DM Mono", monospace';
-            ctx.fillText('100% VOLUNTEER-RUN • ZERO ADMIN FEES', 80, footerY + 145);
+            ctx.font = '800 12.5px "DM Mono", monospace';
+            ctx.fillText('100% VOLUNTEER-RUN • ZERO ADMIN FEES', leftX, afterSpY + 58);
           } else {
             ctx.fillStyle = '#FBAF33';
-            ctx.font = '900 28px "Eurostile", sans-serif';
-            ctx.fillText('100% VOLUNTEER RUN APPEAL', 80, footerY + 60);
+            const appealTitle = fitSingleLineFont(ctx, '100% VOLUNTEER RUN APPEAL', '900', 26, 18, '"Eurostile", sans-serif', leftMaxW);
+            ctx.fillText(appealTitle.text, leftX, footerY + 56);
 
             ctx.fillStyle = '#FFFFFF';
-            ctx.font = '700 17px "Open Sans", sans-serif';
-            ctx.fillText('Every single penny collected stays local in our community.', 80, footerY + 95);
+            const appealLead = fitSingleLineFont(ctx, 'Every penny collected stays local in our community.', '700', 16, 13, '"Open Sans", sans-serif', leftMaxW);
+            ctx.fillText(appealLead.text, leftX, footerY + 92);
 
-            ctx.fillStyle = 'rgba(255, 255, 255, 0.7)';
-            ctx.font = '600 14px "Open Sans", sans-serif';
-            ctx.fillText('Supporting grassroots clubs, foodbanks & children in need.', 80, footerY + 125);
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
+            const appealSub = fitSingleLineFont(ctx, 'Supporting grassroots clubs, foodbanks & families in need.', '600', 13.5, 11, '"Open Sans", sans-serif', leftMaxW);
+            ctx.fillText(appealSub.text, leftX, footerY + 122);
+
             ctx.fillStyle = '#2ecc71';
-            ctx.font = '800 13px "DM Mono", monospace';
-            ctx.fillText('ROUND TABLE GREAT BRITAIN & IRELAND', 80, footerY + 155);
+            ctx.font = '800 12.5px "DM Mono", monospace';
+            ctx.fillText('ROUND TABLE GREAT BRITAIN & IRELAND', leftX, footerY + 154);
           }
 
-          // Right: QR Code & CTA
-          const qrX = 860, qrY = footerY + 25, qrSize = 140;
+          // Right Column: QR + Compact Fitted CTA (x: 612..852)
+          const qrSize = 132;
+          const qrX = 874;
+          const qrY = footerY + Math.round((footerH - qrSize) / 2);
           const qrTargetUrl = `https://${liveDomain}`;
           const qrImgUrl = `https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=${encodeURIComponent(qrTargetUrl)}`;
-          
+
           try {
             const qrImg = await loadCorsImage(qrImgUrl, null);
             if (qrImg) {
@@ -3275,29 +3475,31 @@
               ctx.fill();
               ctx.drawImage(qrImg, qrX, qrY, qrSize, qrSize);
             }
-          } catch(e) {}
+          } catch (_) {}
 
+          const ctaRightX = qrX - 20;
+          const ctaMaxW = ctaRightX - (dividerX + 16); // ~244px strictly bounded right of divider
           ctx.textAlign = 'right';
+
+          const ctaTop = fitSingleLineFont(ctx, 'TRACK SANTA LIVE', '900', 16, 12, '"Eurostile", sans-serif', ctaMaxW);
           ctx.fillStyle = '#FFFFFF';
-          ctx.font = '900 16px "Eurostile", sans-serif';
-          ctx.fillText('TRACK SANTA LIVE', qrX - 20, footerY + 65);
+          ctx.fillText(ctaTop.text, ctaRightX, footerY + 60);
 
+          const ctaSub = fitSingleLineFont(ctx, '& DONATE ONLINE', '800', 14, 11, '"Eurostile", sans-serif', ctaMaxW);
           ctx.fillStyle = '#FBAF33';
-          ctx.font = '800 14px "Eurostile", sans-serif';
-          ctx.fillText('& DONATE ONLINE', qrX - 20, footerY + 90);
+          ctx.fillText(ctaSub.text, ctaRightX, footerY + 86);
 
-          ctx.fillStyle = 'rgba(255, 255, 255, 0.6)';
-          ctx.font = '700 12px "DM Mono", monospace';
-          ctx.fillText(liveDomain, qrX - 20, footerY + 115);
+          const ctaUrl = fitSingleLineFont(ctx, liveDomain, '700', 11.5, 9, '"DM Mono", monospace', ctaMaxW);
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.65)';
+          ctx.fillText(ctaUrl.text, ctaRightX, footerY + 114);
 
           ctx.fillStyle = '#2ecc71';
           ctx.font = '800 11px "DM Mono", monospace';
-          ctx.fillText('Scan with Phone Camera →', qrX - 20, footerY + 140);
+          ctx.fillText('Scan with Phone Camera →', ctaRightX, footerY + 140);
           ctx.textAlign = 'left';
 
           if (bar) bar.style.width = '100%';
 
-          // Convert to Blob and display in modal
           compCanvas.toBlob((blob) => {
             if (!blob) throw new Error('Blob generation failed');
             if (STATE.lastExportBlobUrl) URL.revokeObjectURL(STATE.lastExportBlobUrl);
@@ -3309,7 +3511,6 @@
             const filename = `SantaSleigh_${cleanTable}_${cleanRoute}_Tonight_SocialPost.png`;
             STATE.lastExportFilename = filename;
 
-            // Update Preview Modal
             const prevVideo = $('preview-video');
             const prevImg = $('preview-image');
             const downloadLabel = $('preview-download-label');
@@ -3327,12 +3528,18 @@
             showToast('✅ 1080×1350 Social Graphic Generated & Downloaded!');
           }, 'image/png');
 
-        } catch(err) {
+        } catch (err) {
           console.error('Social graphic error:', err);
           showToast('Failed to generate graphic: ' + (err?.message || 'Unknown'));
         } finally {
           STATE.isExporting = false;
           if (backdrop) backdrop.classList.remove('active');
+          if (stageFrame) {
+            stageFrame.style.width = prevFrameW;
+            stageFrame.style.height = prevFrameH;
+          }
+          resizeStageToFit();
+          if (map) map.resize();
           renderCurrentTimelineState();
         }
       }
