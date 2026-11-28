@@ -788,47 +788,65 @@
     }
     @media (max-width: 600px) { .polaroid { max-width: 160px; padding: 5px 5px 16px 5px; } .polaroid-caption { font-size: 0.85em; margin-top: 6px; } }
     
-    .driver-mode { max-width: 500px; margin: 0 auto; position: relative; border-left: 1px solid var(--border); border-right: 1px solid var(--border); box-shadow: 0 0 40px rgba(0,0,0,0.8); }
+    html:has(body.driver-mode),
+    body.driver-mode {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      overscroll-behavior: none;
+    }
+    .driver-mode { max-width: 500px; margin: 0 auto; border-left: 1px solid var(--border); border-right: 1px solid var(--border); box-shadow: 0 0 40px rgba(0,0,0,0.8); }
     .driver-progress-box { font-family: 'Eurostile', sans-serif; letter-spacing: 2px; display: none; position: absolute; bottom: calc(96px + env(safe-area-inset-bottom, 0px)); left: 50%; transform: translateX(-50%); background: rgba(29, 29, 26, 0.95); border: 3px solid var(--primary); color: var(--primary); padding: 12px 32px; font-size: clamp(2em, 8vw, 3em); font-weight: 900; border-radius: 24px; z-index: 5000; box-shadow: 0 10px 40px rgba(0,0,0,0.8), inset 0 0 15px rgba(var(--primary-rgb), 0.2); text-align: center; pointer-events: none; }
     body.driver-mode.nav-active .driver-progress-box,
     body.driver-mode.nav-active .status-popup { display: none !important; }
     body.driver-mode .donate-box, body.driver-mode .info-popup, body.driver-mode .install-overlay, body.driver-mode .ios-install-prompt { display: none !important; }
+    body.driver-mode:not(.nav-active) .status-popup {
+      top: 10px;
+      padding: 7px 13px;
+      font-size: 0.86em;
+      max-width: calc(100vw - 24px);
+    }
     body.driver-mode.nav-active .maplibregl-ctrl-bottom-right,
     body.driver-mode.nav-active .maplibregl-ctrl-bottom-left { bottom: calc(66px + env(safe-area-inset-bottom, 0px)); }
     #driverStartBtn {
       position: fixed;
-      bottom: calc(24px + env(safe-area-inset-bottom, 0px));
+      bottom: calc(14px + env(safe-area-inset-bottom, 0px));
       left: 50%;
       transform: translateX(-50%);
-      width: min(380px, calc(100vw - 32px));
+      width: min(360px, calc(100vw - 24px));
       box-sizing: border-box;
-      padding: 16px 18px;
-      font-size: clamp(14px, 4.3vw, 18px);
+      padding: 13px 16px;
+      font-size: clamp(13px, 3.8vw, 16px);
       font-weight: 900;
       font-family: 'Eurostile', sans-serif;
-      letter-spacing: 1.5px;
+      letter-spacing: 1px;
       background: var(--primary);
       color: var(--on-primary);
-      border-radius: 16px;
+      border-radius: 14px;
       z-index: 9999;
-      border: 3px solid rgba(255,255,255,0.2);
-      box-shadow: 0 10px 40px rgba(0,0,0,0.6), 0 0 30px rgba(var(--primary-rgb), 0.3);
+      border: 2.5px solid rgba(255,255,255,0.22);
+      box-shadow: 0 10px 32px rgba(0,0,0,0.65), 0 0 24px rgba(var(--primary-rgb), 0.3);
       cursor: pointer;
       text-align: center;
-      line-height: 1.2;
+      line-height: 1.15;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
       touch-action: manipulation;
     }
     #driverRouteBar {
       position: fixed;
-      bottom: calc(92px + env(safe-area-inset-bottom, 0px));
+      bottom: calc(70px + env(safe-area-inset-bottom, 0px));
       left: 50%;
       transform: translateX(-50%);
-      width: min(380px, calc(100vw - 32px));
+      width: min(360px, calc(100vw - 24px));
       box-sizing: border-box;
       background: rgba(18, 18, 16, 0.96);
       border: 1.5px solid rgba(251, 175, 51, 0.5);
-      border-radius: 14px;
-      padding: 8px 12px;
+      border-radius: 12px;
+      padding: 7px 10px;
       display: none;
       align-items: center;
       justify-content: space-between;
@@ -837,10 +855,12 @@
       box-shadow: 0 8px 28px rgba(0,0,0,0.65);
       font-family: 'Open Sans', sans-serif;
     }
-    body.driver-mode:not(.nav-active) #driverRouteBar.ready {
+    body.driver-mode:not(.nav-active):not(.driver-in-cockpit-iframe) #driverRouteBar.ready {
       display: flex;
     }
-    body.driver-mode.nav-active #driverRouteBar {
+    body.driver-mode.nav-active #driverRouteBar,
+    body.driver-mode.driver-in-cockpit-iframe #driverRouteBar,
+    body.driver-mode.driver-in-cockpit-iframe #driverDockRouteSelect {
       display: none !important;
     }
     #driverRouteBar label {
@@ -963,9 +983,11 @@
       width: 56px;
       text-align: center;
       filter: drop-shadow(0 2px 6px rgba(0,0,0,0.4));
+      pointer-events: auto;
+      cursor: pointer;
     }
 
-    #navBanner .nav-body { flex: 1; min-width: 0; }
+    #navBanner .nav-body { flex: 1; min-width: 0; pointer-events: auto; cursor: pointer; }
 
     #navBanner .nav-dist {
       font-family: 'Eurostile', sans-serif;
@@ -3496,6 +3518,7 @@
               } else {
                 TurnByTurn.steps = null;
                 TurnByTurn.cursor = 0;
+                TurnByTurn.spoken.clear();
                 const banner = document.getElementById('navBanner');
                 if (banner) banner.classList.remove('ready', 'off-route');
               }
@@ -3504,6 +3527,14 @@
             const sel2 = document.getElementById('driverDockRouteSelect');
             if (sel1 && targetId) sel1.value = targetId;
             if (sel2 && targetId) sel2.value = targetId;
+            updateDriverStandbyStatus();
+            if (AppState.flags.beaconActive && TurnByTurn?.steps?.length) {
+              TurnByTurn.update(0, 0, AppState.vars.lastDriverSpeedMph ? (AppState.vars.lastDriverSpeedMph / 2.237) : 0, {
+                isOffRoute: false,
+                currentRoadName: TurnByTurn.getCurrentLegRoad(0)
+              });
+              TurnByTurn.speak(`Route switched to ${targetRoute.name || targetRoute.routeName || 'next route'}. ${TurnByTurn.steps[0]?.instruction || ''}`, { priority: true });
+            }
           }
 
           if (typeof StreetTracker !== 'undefined') {
@@ -3513,6 +3544,24 @@
           return true;
         } finally {
           AppState.vars.switchingRouteId = null;
+        }
+      }
+
+      function updateDriverStandbyStatus() {
+        if (!AppState.flags.isDriver || AppState.flags.beaconActive || !AppState.dom.statusBox) return;
+        const r = AppState.vars.activeRoute || AppState.vars.todayRoute;
+        const rName = r ? (r.name || r.routeName || 'Selected Route') : '';
+        AppState.dom.statusBox.classList.remove("is-announcement", "is-user-msg");
+        if (AppState.dom.statusDot) AppState.dom.statusDot.style.display = "none";
+        if (AppState.flags.gpxLoaded && AppState.gpxRoute && AppState.gpxRoute.length > 1) {
+          const km = ((AppState.gpxRoute[AppState.gpxRoute.length - 1].dist || 0) / 1000).toFixed(1);
+          AppState.dom.statusBox.textContent = rName
+            ? `🛷 Ready: ${rName} (${km} km)`
+            : `🛷 Ready: ${km} km GPX route loaded`;
+        } else if (rName) {
+          AppState.dom.statusBox.textContent = `🛷 Ready: ${rName}`;
+        } else {
+          AppState.dom.statusBox.textContent = '🛷 Driver Sat-Nav Ready';
         }
       }
 
@@ -3654,13 +3703,15 @@
 
         for (let i = winStart; i <= winEnd; i++) {
           const d = Utils.haversineMeters(rawPos, route[i]);
-          let score = d;
-          if (i < curSnap) score += 10;
+          const alongDelta = Math.abs((route[i].dist || 0) - (route[curSnap].dist || 0));
+          let score = d + Math.min(20, alongDelta * 0.08);
+          if (i < curSnap) score += 12;
           if (typeof headingDeg === 'number' && !isNaN(headingDeg) && i < route.length - 1) {
             const segBrg = Utils.bearingBetween(route[i], route[i + 1]);
             let aDiff = Math.abs(segBrg - headingDeg);
             if (aDiff > 180) aDiff = 360 - aDiff;
-            if (aDiff > 110) score += 8;
+            if (aDiff > 115) score += 28;
+            else if (aDiff > 75) score += 12;
           }
           if (score < bestScore - 0.5) {
             bestScore = score;
@@ -3866,35 +3917,107 @@
         muted: false,
         banner: null,
         lastSpeed: 0,
+        _speakTimer: null,
+        _wasOffRoute: false,
+        _offRouteStreak: 0,
+        _lastOffRouteSpeakTs: 0,
+        _announcedStops: new Set(),
 
         async load(gpxRoute) {
-          if (!gpxRoute || gpxRoute.length < 2) return;
-          
-          const osrmSteps = await TurnByTurn._loadOSRM(gpxRoute);
-          if (osrmSteps && osrmSteps.length > 0) {
-            TurnByTurn.steps = osrmSteps;
+          if (!gpxRoute || gpxRoute.length < 2) {
+            TurnByTurn.steps = null;
             TurnByTurn.cursor = 0;
-            TurnByTurn.ensureBanner();
-            console.info(`[TBT] OSRM loaded ${osrmSteps.length} maneuvers`);
+            TurnByTurn.spoken.clear();
+            TurnByTurn._announcedStops.clear();
             return;
           }
-          
+
+          TurnByTurn.spoken.clear();
+          TurnByTurn._announcedStops.clear();
+          TurnByTurn._wasOffRoute = false;
+          TurnByTurn._offRouteStreak = 0;
+
+          // Build exact turn maneuvers directly from the GPX geometry first so
+          // every cul-de-sac, residential loop, and U-turn is faithfully preserved.
           const gpxSteps = TurnByTurn._loadFromGPX(gpxRoute);
           if (gpxSteps && gpxSteps.length > 0) {
             TurnByTurn.steps = gpxSteps;
             TurnByTurn.cursor = 0;
             TurnByTurn.ensureBanner();
-            const turnsWithNames = gpxSteps.filter(s => s.type === 'turn' && s.roadName).length;
-            const totalTurns = gpxSteps.filter(s => s.type === 'turn').length;
-            if (turnsWithNames > 0) {
-              console.info(`[TBT] GPX fallback loaded ${gpxSteps.length} turns (${turnsWithNames}/${totalTurns} with embedded road names)`);
-            } else {
-              console.info(`[TBT] GPX fallback loaded ${gpxSteps.length} turns — enriching with Nominatim…`);
-              TurnByTurn._enrichWithRoadNames(gpxSteps);
-            }
+            TurnByTurn._seedRoadNamesFromMapLibre(gpxRoute, gpxSteps);
+            console.info(`[TBT] GPX engine loaded ${gpxSteps.length} faithful maneuvers`);
+            TurnByTurn._enrichRoadNamesNonDestructive(gpxRoute, gpxSteps);
           } else {
             console.warn('[TBT] No turns detected in GPX');
             TurnByTurn.steps = null;
+          }
+        },
+
+        _seedRoadNamesFromMapLibre(gpxRoute, steps) {
+          if (!AppState.mlMap || !Array.isArray(steps)) return;
+          for (let k = 0; k < steps.length; k++) {
+            const st = steps[k];
+            if (st.roadName) continue;
+            const localRoad = LiveRoadResolver.queryMapLibreRoad(st.loc);
+            if (localRoad) {
+              TurnByTurn._applyRoadNameToStep(gpxRoute, steps, k, localRoad);
+            }
+          }
+        },
+
+        _applyRoadNameToStep(gpxRoute, steps, stepIdx, rawRoad) {
+          const st = steps[stepIdx];
+          const road = LiveRoadResolver.clean(rawRoad);
+          if (!st || !road || st.roadName) return false;
+          st.name = road;
+          st.roadName = road;
+          if (st.type === 'depart') {
+            st.instruction = `Head along ${road}`;
+          } else if (st.type === 'arrive') {
+            st.instruction = `Arrive at destination on ${road}`;
+          } else if (st.mod === 'U-turn') {
+            st.instruction = `Make a U-turn onto ${road}`;
+          } else if (st.mod) {
+            st.instruction = `Turn ${st.mod} onto ${road}`;
+          }
+          if (Array.isArray(gpxRoute)) {
+            const startI = Math.max(0, st.gpxIdx || 0);
+            const endI = (stepIdx + 1 < steps.length) ? Math.min(gpxRoute.length, steps[stepIdx + 1].gpxIdx) : gpxRoute.length;
+            for (let i = startI; i < endI; i++) {
+              if (!gpxRoute[i].roadName) gpxRoute[i].roadName = road;
+            }
+          }
+          return true;
+        },
+
+        async _enrichRoadNamesNonDestructive(gpxRoute, steps) {
+          if (!Array.isArray(steps) || !steps.length) return;
+          try {
+            const osrmSteps = await TurnByTurn._loadOSRM(gpxRoute);
+            if (osrmSteps && osrmSteps.length > 0) {
+              for (let k = 0; k < steps.length; k++) {
+                const st = steps[k];
+                if (st.roadName) continue;
+                let bestName = '';
+                let bestDist = Infinity;
+                for (const os of osrmSteps) {
+                  if (!os.roadName) continue;
+                  const d = Utils.haversineMeters(st.loc, os.loc);
+                  if (d < 45 && d < bestDist) {
+                    bestDist = d;
+                    bestName = os.roadName;
+                  }
+                }
+                if (bestName) {
+                  TurnByTurn._applyRoadNameToStep(gpxRoute, steps, k, bestName);
+                }
+              }
+            }
+          } catch (e) {}
+
+          const stillMissing = steps.filter(s => !s.roadName && (s.type === 'turn' || s.type === 'depart'));
+          if (stillMissing.length > 0 && stillMissing.length <= 20) {
+            await TurnByTurn._enrichWithRoadNames(stillMissing, steps, gpxRoute);
           }
         },
 
@@ -3965,59 +4088,89 @@
         },
 
         _loadFromGPX(gpxRoute) {
-          const TURN_THRESHOLD = 25;
-          const SHARP_THRESHOLD = 70;
-          const SLIGHT_THRESHOLD = 40;
-          const MIN_DIST_BETWEEN = 30;
-          const LOOK_WINDOW = 8;
-          
+          const TURN_THRESHOLD = 24;
+          const SLIGHT_THRESHOLD = 38;
+          const SHARP_THRESHOLD = 75;
+          const UTURN_THRESHOLD = 135;
+          const MIN_DIST_BETWEEN = 25;
+          const CHORD_METERS = 20;
+
+          const findPointOffsetByDist = (idx, deltaMeters) => {
+            const baseDist = gpxRoute[idx].dist || 0;
+            if (deltaMeters < 0) {
+              const target = Math.max(0, baseDist + deltaMeters);
+              let j = idx;
+              while (j > 0 && (gpxRoute[j].dist || 0) > target) j--;
+              return gpxRoute[j];
+            } else {
+              const maxDist = gpxRoute[gpxRoute.length - 1].dist || 0;
+              const target = Math.min(maxDist, baseDist + deltaMeters);
+              let j = idx;
+              while (j < gpxRoute.length - 1 && (gpxRoute[j].dist || 0) < target) j++;
+              return gpxRoute[j];
+            }
+          };
+
           const steps = [];
           const startRoad = gpxRoute[0].roadName || '';
           steps.push({
             loc: gpxRoute[0],
             type: 'depart', mod: '', exit: null, name: startRoad,
-            instruction: startRoad ? `Head along ${startRoad}` : 'Start driving',
+            instruction: startRoad ? `Head along ${startRoad}` : 'Follow the highlighted route',
             icon: '🚩', roadName: startRoad,
             gpxIdx: 0
           });
-          
-          for (let i = LOOK_WINDOW; i < gpxRoute.length - LOOK_WINDOW; i++) {
-            const behind = gpxRoute[Math.max(0, i - LOOK_WINDOW)];
+
+          for (let i = 1; i < gpxRoute.length - 1; i++) {
             const here = gpxRoute[i];
-            const ahead = gpxRoute[Math.min(gpxRoute.length - 1, i + LOOK_WINDOW)];
-            
+            if ((here.dist || 0) < 12) continue;
+            const totalDist = gpxRoute[gpxRoute.length - 1].dist || 0;
+            if (totalDist - (here.dist || 0) < 12) continue;
+
+            const behind = findPointOffsetByDist(i, -CHORD_METERS);
+            const ahead = findPointOffsetByDist(i, CHORD_METERS);
+            if (Utils.haversineMeters(behind, here) < 6 || Utils.haversineMeters(here, ahead) < 6) continue;
+
             const bearingIn = Utils.bearingBetween(behind, here);
             const bearingOut = Utils.bearingBetween(here, ahead);
-            
+
             let angleDiff = bearingOut - bearingIn;
             while (angleDiff > 180) angleDiff -= 360;
             while (angleDiff < -180) angleDiff += 360;
-            
+
             const absAngle = Math.abs(angleDiff);
             if (absAngle < TURN_THRESHOLD) continue;
-            
-            if (steps.length > 1) {
+
+            if (steps.length > 0) {
               const lastTurn = steps[steps.length - 1];
-              const dist = here.dist - gpxRoute[lastTurn.gpxIdx].dist;
-              if (dist < MIN_DIST_BETWEEN) continue;
+              const distSince = (here.dist || 0) - (gpxRoute[lastTurn.gpxIdx]?.dist || 0);
+              if (lastTurn.type === 'turn' && distSince < MIN_DIST_BETWEEN) continue;
             }
-            
+
             const isRight = angleDiff > 0;
-            let mod, icon;
-            if (absAngle >= SHARP_THRESHOLD) {
+            let mod, icon, instructionPrefix;
+            if (absAngle >= UTURN_THRESHOLD) {
+              mod = 'U-turn';
+              icon = '↩️';
+              instructionPrefix = 'Make a U-turn';
+            } else if (absAngle >= SHARP_THRESHOLD) {
               mod = isRight ? 'sharp right' : 'sharp left';
               icon = isRight ? '↗️' : '↖️';
+              instructionPrefix = `Turn ${mod}`;
             } else if (absAngle >= SLIGHT_THRESHOLD) {
               mod = isRight ? 'right' : 'left';
               icon = isRight ? '➡️' : '⬅️';
+              instructionPrefix = `Turn ${mod}`;
             } else {
               mod = isRight ? 'slight right' : 'slight left';
               icon = isRight ? '↗' : '↖';
+              instructionPrefix = `Keep ${isRight ? 'right' : 'left'}`;
             }
-            
-            const aheadName = gpxRoute[Math.min(i + LOOK_WINDOW, gpxRoute.length - 1)].roadName || '';
-            const instruction = aheadName ? `Turn ${mod} onto ${aheadName}` : `Turn ${mod}`;
-            
+
+            const aheadPt = findPointOffsetByDist(i, 15);
+            const aheadName = (aheadPt && aheadPt.roadName) ? aheadPt.roadName : (here.roadName || '');
+            const instruction = aheadName ? `${instructionPrefix} onto ${aheadName}` : instructionPrefix;
+
             steps.push({
               loc: here,
               type: 'turn', mod, exit: null, name: aheadName,
@@ -4026,27 +4179,27 @@
               gpxIdx: i
             });
           }
-          
+
           const endRoad = gpxRoute[gpxRoute.length - 1].roadName || '';
           steps.push({
             loc: gpxRoute[gpxRoute.length - 1],
             type: 'arrive', mod: '', exit: null, name: endRoad,
-            instruction: 'You have arrived',
+            instruction: endRoad ? `Arrive at route finish on ${endRoad}` : 'You have reached the end of the route',
             icon: '🏁', roadName: endRoad,
             gpxIdx: gpxRoute.length - 1
           });
-          
+
           return steps;
         },
 
-        async _enrichWithRoadNames(steps) {
-          const turnSteps = steps.filter(s => s.type === 'turn');
-          if (turnSteps.length === 0) return;
-          
-          console.info(`[TBT] Enriching ${turnSteps.length} turns with road names…`);
+        async _enrichWithRoadNames(turnSteps, allSteps = turnSteps, gpxRoute = AppState.gpxRoute) {
+          if (!turnSteps || turnSteps.length === 0) return;
+
+          console.info(`[TBT] Enriching ${turnSteps.length} maneuvers with road names…`);
           let enriched = 0;
-          
+
           for (const step of turnSteps) {
+            if (step.roadName) continue;
             try {
               const res = await fetch(
                 `https://nominatim.openstreetmap.org/reverse?lat=${step.loc.lat.toFixed(6)}&lon=${step.loc.lng.toFixed(6)}&format=json&zoom=18&addressdetails=1&email=turbosanta@beverleyroundtable.co.uk`,
@@ -4055,24 +4208,14 @@
               if (!res.ok) continue;
               const data = await res.json();
               const road = data.address?.road || data.address?.pedestrian || data.address?.residential || data.address?.path;
-              if (road) {
-                step.name = road;
-                step.roadName = road;
-                step.instruction = `Turn ${step.mod} onto ${road}`;
-                if (AppState.gpxRoute && Array.isArray(AppState.gpxRoute)) {
-                  const sIdx = steps.indexOf(step);
-                  const startI = Math.max(0, step.gpxIdx || 0);
-                  const endI = (sIdx >= 0 && sIdx + 1 < steps.length) ? Math.min(AppState.gpxRoute.length, steps[sIdx + 1].gpxIdx) : AppState.gpxRoute.length;
-                  for (let i = startI; i < endI; i++) {
-                    if (!AppState.gpxRoute[i].roadName) AppState.gpxRoute[i].roadName = road;
-                  }
-                }
+              const sIdx = Array.isArray(allSteps) ? allSteps.indexOf(step) : -1;
+              if (road && sIdx >= 0 && TurnByTurn._applyRoadNameToStep(gpxRoute, allSteps, sIdx, road)) {
                 enriched++;
               }
             } catch (e) {}
             await new Promise(r => setTimeout(r, 1100));
           }
-          
+
           console.info(`[TBT] Road names: ${enriched}/${turnSteps.length} enriched`);
         },
 
@@ -4179,8 +4322,14 @@
           document.getElementById('navMuteBtn').onclick = () => {
             TurnByTurn.muted = !TurnByTurn.muted;
             document.getElementById('navMuteBtn').textContent = TurnByTurn.muted ? '🔇' : '🔊';
-            if (TurnByTurn.muted && 'speechSynthesis' in window) speechSynthesis.cancel();
+            if (TurnByTurn.muted && 'speechSynthesis' in window) {
+              try { speechSynthesis.cancel(); } catch (e) {}
+            } else if (!TurnByTurn.muted) {
+              TurnByTurn.speakCurrent();
+            }
           };
+          el.querySelector('.nav-body')?.addEventListener('click', () => TurnByTurn.speakCurrent());
+          el.querySelector('.nav-icon')?.addEventListener('click', () => TurnByTurn.speakCurrent());
           return el;
         },
 
@@ -4243,11 +4392,19 @@
           }
 
           if (offRoute) {
+            TurnByTurn._offRouteStreak = (TurnByTurn._offRouteStreak || 0) + 1;
+            TurnByTurn._wasOffRoute = true;
             if (rejoin) {
               TurnByTurn.els.navIcon.textContent = TurnByTurn.arrowForBearing(rejoin.bearing, ctx.heading);
               TurnByTurn.els.navDist.textContent = `REJOIN · ${TurnByTurn.formatDist(rejoin.distance)}`;
               roadEl.textContent = `Rejoin → ${rejoin.targetLabel || 'Route ahead'}`;
               textEl.textContent = `Head ${TurnByTurn.compassCardinal(rejoin.bearing)} toward route`;
+              const nowMs = Date.now();
+              if (TurnByTurn._offRouteStreak >= 2 && (nowMs - (TurnByTurn._lastOffRouteSpeakTs || 0) >= 25000)) {
+                TurnByTurn._lastOffRouteSpeakTs = nowMs;
+                const dRounded = Math.max(20, Math.round(rejoin.distance / 10) * 10);
+                TurnByTurn.speak(`Off route. Head ${TurnByTurn.compassCardinal(rejoin.bearing)} ${dRounded} metres to rejoin ${rejoin.targetLabel || 'the route'}.`, { priority: true });
+              }
             } else {
               TurnByTurn.els.navIcon.textContent = step.icon;
               roadEl.textContent = 'Return to route ahead';
@@ -4255,11 +4412,18 @@
               TurnByTurn.els.navDist.textContent = 'OFF ROUTE';
             }
           } else {
+            const recoveredFromOffRoute = Boolean(TurnByTurn._wasOffRoute && TurnByTurn._offRouteStreak >= 2);
+            TurnByTurn._wasOffRoute = false;
+            TurnByTurn._offRouteStreak = 0;
             TurnByTurn.els.navIcon.textContent = step.icon;
             roadEl.textContent = step.roadName || step.instruction;
             textEl.textContent = step.roadName ? step.instruction : '';
             TurnByTurn.els.navDist.textContent = TurnByTurn.formatDist(metersToTurn);
-            TurnByTurn.maybeSpeak(step, metersToTurn);
+            if (recoveredFromOffRoute) {
+              TurnByTurn.speak(`Back on route. ${step.instruction}`, { priority: true });
+            } else {
+              TurnByTurn.maybeSpeak(step, metersToTurn);
+            }
           }
         },
 
@@ -4269,38 +4433,86 @@
           return `${(m / 1000).toFixed(1)} km`;
         },
 
+        speak(text, { priority = false } = {}) {
+          if (TurnByTurn.muted || !('speechSynthesis' in window) || !text) return;
+          try {
+            const doSpeak = () => {
+              const u = new SpeechSynthesisUtterance(String(text));
+              const voices = typeof speechSynthesis.getVoices === 'function' ? speechSynthesis.getVoices() : [];
+              const ukVoice = voices.find(v => /^en-GB/i.test(v.lang)) || voices.find(v => /^en/i.test(v.lang));
+              if (ukVoice) u.voice = ukVoice;
+              u.rate = 1.02;
+              u.volume = 1.0;
+              u.lang = 'en-GB';
+              try { if (typeof speechSynthesis.resume === 'function') speechSynthesis.resume(); } catch (e) {}
+              speechSynthesis.speak(u);
+            };
+            if (TurnByTurn._speakTimer) {
+              clearTimeout(TurnByTurn._speakTimer);
+              TurnByTurn._speakTimer = null;
+            }
+            if (priority && (speechSynthesis.speaking || speechSynthesis.pending)) {
+              speechSynthesis.cancel();
+              TurnByTurn._speakTimer = setTimeout(doSpeak, 65);
+            } else {
+              doSpeak();
+            }
+          } catch (e) {}
+        },
+
+        speakCurrent() {
+          if (!TurnByTurn.steps || !TurnByTurn.steps.length) return;
+          const step = TurnByTurn.steps[TurnByTurn.cursor];
+          if (!step) return;
+          const distTxt = TurnByTurn.els?.navDist?.textContent || '';
+          const phrase = (distTxt && distTxt !== 'Now' && distTxt !== '—')
+            ? `In ${distTxt}, ${step.instruction.toLowerCase()}`
+            : step.instruction;
+          TurnByTurn.speak(phrase, { priority: true });
+        },
+
         maybeSpeak(step, meters) {
-          if (TurnByTurn.muted || !('speechSynthesis' in window)) return;
+          if (TurnByTurn.muted || !('speechSynthesis' in window) || !step) return;
           const k = TurnByTurn.cursor;
-          const bands = [
-            { hi: 400, lo: 340, tag: 'far', prefix: 'In 400 metres, ' },
-            { hi: 200, lo: 160, tag: 'mid2', prefix: 'In 200 metres, ' },
-            { hi: 100, lo:  70, tag: 'mid', prefix: 'In 100 metres, ' },
-            { hi:  40, lo:   0, tag: 'now', prefix: '' }
-          ];
-          for (const b of bands) {
-            const key = `${k}:${b.tag}`;
-            if (meters <= b.hi && meters > b.lo && !TurnByTurn.spoken.has(key)) {
-              TurnByTurn.spoken.add(key);
-              const phrase = b.prefix + (b.prefix ? step.instruction.toLowerCase() : step.instruction);
-              try {
-                const u = new SpeechSynthesisUtterance(phrase);
-                u.rate = 1.0; u.volume = 1.0; u.lang = 'en-GB';
-                speechSynthesis.cancel();
-                speechSynthesis.speak(u);
-              } catch (e) {}
-              break;
+          const farKey = `${k}:far`;
+          const midKey = `${k}:mid`;
+          const nowKey = `${k}:now`;
+          const roundedM = Math.max(10, Math.round(meters / 10) * 10);
+
+          if (meters <= 42) {
+            if (!TurnByTurn.spoken.has(nowKey)) {
+              TurnByTurn.spoken.add(farKey);
+              TurnByTurn.spoken.add(midKey);
+              TurnByTurn.spoken.add(nowKey);
+              let phrase = step.instruction;
+              const nextStep = TurnByTurn.steps?.[k + 1];
+              const herePt = AppState.gpxRoute?.[step.gpxIdx];
+              const nextPt = nextStep ? AppState.gpxRoute?.[nextStep.gpxIdx] : null;
+              if (nextStep && herePt && nextPt && (nextPt.dist - herePt.dist) <= 75 && nextStep.type === 'turn') {
+                phrase += `, then ${nextStep.instruction.toLowerCase()}`;
+              }
+              TurnByTurn.speak(phrase, { priority: true });
+            }
+          } else if (meters <= 135) {
+            if (!TurnByTurn.spoken.has(midKey)) {
+              TurnByTurn.spoken.add(farKey);
+              TurnByTurn.spoken.add(midKey);
+              TurnByTurn.speak(`In ${roundedM} metres, ${step.instruction.toLowerCase()}`, { priority: true });
+            }
+          } else if (meters <= 320) {
+            if (!TurnByTurn.spoken.has(farKey)) {
+              TurnByTurn.spoken.add(farKey);
+              TurnByTurn.speak(`In ${roundedM} metres, ${step.instruction.toLowerCase()}`, { priority: false });
             }
           }
         },
 
-        prime() {
-          if (!('speechSynthesis' in window)) return;
-          try {
-            const u = new SpeechSynthesisUtterance('Sat nav active');
-            u.rate = 1.0; u.volume = 0.8; u.lang = 'en-GB';
-            speechSynthesis.speak(u);
-          } catch (e) {}
+        prime(routeName = '') {
+          const firstStep = Array.isArray(TurnByTurn.steps) && TurnByTurn.steps.length > 0 ? TurnByTurn.steps[0] : null;
+          const msg = firstStep
+            ? `Sat nav active${routeName ? ` for ${routeName}` : ''}. ${firstStep.instruction}.`
+            : `Sat nav active${routeName ? ` for ${routeName}` : ''}.`;
+          TurnByTurn.speak(msg, { priority: true });
         },
 
         rotateMap(headingDeg) {
@@ -5118,9 +5330,17 @@
             if (nextApproaching !== stop.approaching) {
               stop.approaching = nextApproaching;
               this._syncMarkerDom(stop.key);
+              if (allowAutoArrive && nextApproaching && typeof TurnByTurn !== 'undefined' && !TurnByTurn._announcedStops.has(`${stop.key}:near`)) {
+                TurnByTurn._announcedStops.add(`${stop.key}:near`);
+                TurnByTurn.speak(`Approaching Santa Stop ${stop.stopNum}, ${stop.name}.`);
+              }
             }
             if (allowAutoArrive && !arrived && d <= this.GEOFENCE_METERS && !(entry && entry.manualUndoBlock)) {
               this.setStopStatus(stop.key, 'arrived', { source: 'geofence', sync: true });
+              if (typeof TurnByTurn !== 'undefined' && !TurnByTurn._announcedStops.has(`${stop.key}:arrived`)) {
+                TurnByTurn._announcedStops.add(`${stop.key}:arrived`);
+                TurnByTurn.speak(`Arrived at Santa Stop ${stop.stopNum}, ${stop.name}.`, { priority: true });
+              }
               dirty = true;
             }
           }
@@ -5812,6 +6032,17 @@
           const rs = document.getElementById('routeSponsor');
           if (rs) rs.classList.toggle('visible', !!AppState.vars.sponsorReady && !AppState.flags.isKiosk && !AppState.flags.isDriver && !AppState.flags.isEmbedded);
           if (window.layoutOverlays) window.layoutOverlays();
+
+          if (AppState.flags.isDriver) {
+            if (data && typeof StopManager !== 'undefined') {
+              StopManager.applyRemoteStates(data.stop_states, data.stop_states_by_route, AppState.vars.activeRoute?.id || data.active_route_id);
+            }
+            if (!AppState.flags.beaconActive) {
+              updateDriverStandbyStatus();
+            }
+            scheduleNextPoll();
+            return;
+          }
 
           // If data is empty or coords aren't valid, handle gracefully
           if (!data || !Utils.validPos(data.lat, data.lng)) {
@@ -6741,10 +6972,13 @@
 
         if (AppState.flags.isDriver) {
           document.body.classList.add("driver-mode");
+          if (window.self !== window.top) {
+            document.body.classList.add("driver-in-cockpit-iframe");
+          }
           const navBtn = document.createElement("button");
           navBtn.id = "driverStartBtn";
           navBtn.type = "button";
-          navBtn.innerHTML = "START SAT-NAV & BEACON";
+          navBtn.innerHTML = "▶ START SAT-NAV & BEACON";
           document.body.appendChild(navBtn);
 
           let _activeDriverTransmit = null;
@@ -6939,12 +7173,26 @@
               const gain = AppState.vars.audioCtx.createGain();
               gain.gain.value = 0.001; osc.connect(gain); gain.connect(AppState.vars.audioCtx.destination); osc.start(); 
             } catch(e) {}
-            TurnByTurn.prime();
-                                        
+            TurnByTurn.prime(AppState.vars.activeRoute?.name || AppState.vars.activeRoute?.routeName || '');
+            if (AppState.flags.gpxLoaded && AppState.gpxRoute && AppState.gpxRoute.length > 1) {
+              if (!TurnByTurn.steps || !TurnByTurn.steps.length) TurnByTurn.load(AppState.gpxRoute);
+              TurnByTurn.update(AppState.vars.lastSnapIndex || 0, 0, 0, {
+                isOffRoute: false,
+                heading: AppState.vars.driverHeading,
+                currentRoadName: TurnByTurn.getCurrentLegRoad(AppState.vars.lastSnapIndex || 0)
+              });
+            }
+
             AppState.dom.statusBox.textContent = "Sat-Nav & Beacon Active";
             AppState.dom.statusBox.style.color = "var(--primary)";
             if (AppState.mlMap) {
-              AppState.mlMap.easeTo({ zoom: 18, pitch: 60, duration: 1200, essential: true });
+              AppState.mlMap.easeTo({
+                zoom: 18,
+                pitch: 60,
+                padding: { top: Math.min(180, Math.round(window.innerHeight * 0.26)), bottom: Math.min(90, Math.round(window.innerHeight * 0.12)), left: 0, right: 0 },
+                duration: 1200,
+                essential: true
+              });
             } else {
               AppState.map.setZoom(18);
             }
@@ -7253,7 +7501,12 @@
               AppState.vars.lastDriverFix = { lat: vp.lat, lng: vp.lng };
               if (AppState.mlMap) {
                 if (AppState.flags.driverFollow !== false) {
-                  const animOpts = { center: [vp.lng, vp.lat], duration: 700, essential: true };
+                  const animOpts = {
+                    center: [vp.lng, vp.lat],
+                    padding: { top: Math.min(180, Math.round(window.innerHeight * 0.26)), bottom: Math.min(90, Math.round(window.innerHeight * 0.12)), left: 0, right: 0 },
+                    duration: 700,
+                    essential: true
+                  };
                   if (smoothedHeading !== null) animOpts.bearing = smoothedHeading;
                   AppState.mlMap.easeTo(animOpts);
                   if (smoothedHeading !== null) AppState.vars.currentMapHeading = smoothedHeading;
@@ -7614,6 +7867,9 @@
           AppState.flags.gpxLoaded = false;
           if (typeof StopManager !== 'undefined') StopManager.resolveStops(route);
           if (AppState.dom.notifyBtn) AppState.dom.notifyBtn.style.display = "none";
+        }
+        if (AppState.flags.isDriver) {
+          updateDriverStandbyStatus();
         }
 
         const gaLink = document.getElementById('giftAidLink');

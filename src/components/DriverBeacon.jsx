@@ -46,6 +46,24 @@ export default function DriverBeacon({ session, onBack, onQuickAnnouncement }) {
   const tableName = session?.tableName || 'Santa Sleigh';
   const mountNavUrl = `/tracker.html?table=${encodeURIComponent(tableSlug)}&driver=1${selectedRouteId ? `&route=${encodeURIComponent(selectedRouteId)}` : ''}`;
 
+  // Lock document scroll so fixed 100dvh Driver Cockpit never overflows on mobile browsers
+  useEffect(() => {
+    const prevHtmlOverflow = document.documentElement.style.overflow;
+    const prevBodyOverflow = document.body.style.overflow;
+    const prevHtmlHeight = document.documentElement.style.height;
+    const prevBodyHeight = document.body.style.height;
+    document.documentElement.style.overflow = 'hidden';
+    document.body.style.overflow = 'hidden';
+    document.documentElement.style.height = '100%';
+    document.body.style.height = '100%';
+    return () => {
+      document.documentElement.style.overflow = prevHtmlOverflow;
+      document.body.style.overflow = prevBodyOverflow;
+      document.documentElement.style.height = prevHtmlHeight;
+      document.body.style.height = prevBodyHeight;
+    };
+  }, []);
+
   // Monitor Battery
   useEffect(() => {
     let batteryObj = null;
@@ -340,7 +358,9 @@ export default function DriverBeacon({ session, onBack, onQuickAnnouncement }) {
 
   return (
     <div style={{
-      minHeight: '100vh',
+      position: 'fixed',
+      inset: 0,
+      width: '100%',
       height: '100dvh',
       maxHeight: '100dvh',
       backgroundColor: '#0a0a09',
@@ -348,17 +368,25 @@ export default function DriverBeacon({ session, onBack, onQuickAnnouncement }) {
       display: 'flex',
       flexDirection: 'column',
       fontFamily: 'Open Sans, sans-serif',
-      overflow: 'hidden'
+      overflow: 'hidden',
+      overscrollBehavior: 'none',
+      zIndex: 9999
     }}>
+      <style>{`
+        .driver-cockpit-title { display: flex; }
+        @media (max-width: 560px) {
+          .driver-cockpit-title { display: none !important; }
+        }
+      `}</style>
       {/* Universal Top HUD Header */}
       <header style={{
         background: '#151513',
-        padding: '8px 12px',
+        padding: '7px 10px',
         borderBottom: '1px solid rgba(255, 255, 255, 0.15)',
         display: 'flex',
         justifyContent: 'space-between',
         alignItems: 'center',
-        gap: '8px',
+        gap: '6px',
         flexShrink: 0,
         zIndex: 50
       }}>
@@ -375,7 +403,7 @@ export default function DriverBeacon({ session, onBack, onQuickAnnouncement }) {
               gap: '4px',
               fontSize: '12px',
               fontWeight: 700,
-              padding: '6px 10px',
+              padding: '6px 9px',
               borderRadius: '8px',
               cursor: 'pointer',
               flexShrink: 0
@@ -385,7 +413,7 @@ export default function DriverBeacon({ session, onBack, onQuickAnnouncement }) {
             <span>Admin</span>
           </button>
 
-          <div style={{ minWidth: 0, overflow: 'hidden' }}>
+          <div className="driver-cockpit-title" style={{ minWidth: 0, overflow: 'hidden' }}>
             <div className="brand-font" style={{ fontSize: '13px', fontWeight: 800, display: 'flex', alignItems: 'center', gap: '4px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
               <span>{tableName}</span>
               <span style={{ color: 'var(--primary)', fontSize: '11px' }}>• DRIVER</span>
@@ -591,10 +619,11 @@ export default function DriverBeacon({ session, onBack, onQuickAnnouncement }) {
 
           {/* Quick 1-Tap Cab Announcements Bar (Overlaid at bottom) */}
           <div style={{
-            background: 'rgba(18, 18, 16, 0.95)',
+            background: 'rgba(18, 18, 16, 0.96)',
             backdropFilter: 'blur(10px)',
             borderTop: '1px solid rgba(255, 255, 255, 0.15)',
-            padding: '8px 12px',
+            padding: '7px 10px',
+            paddingBottom: 'calc(7px + env(safe-area-inset-bottom, 0px))',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'flex-start',
