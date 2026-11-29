@@ -1126,7 +1126,11 @@ export default function AdminPortal({ session, onLogout, tableData, onUpdateTabl
     setTimeout(() => setSaveStatus(''), 4000);
   };
 
-  // Magic Mailbox Voice Recordings State & Handlers
+  // Magic Mailbox Voice Recordings & Written Letters to Santa State & Handlers
+  const [mailboxSubTab, setMailboxSubTab] = useState('letters');
+  const [santaLetters, setSantaLetters] = useState([]);
+  const [isLettersLoading, setIsLettersLoading] = useState(false);
+  const [letterSearch, setLetterSearch] = useState('');
   const [mailboxMessages, setMailboxMessages] = useState([]);
   const [mailboxStats, setMailboxStats] = useState({ pending: 0, repliedToday: 0, repliedTotal: 0, flagged: 0, total: 0 });
   const [mailboxFilter, setMailboxFilter] = useState('pending');
@@ -1139,6 +1143,59 @@ export default function AdminPortal({ session, onLogout, tableData, onUpdateTabl
   const [isSubmittingReply, setIsSubmittingReply] = useState(false);
   const mediaRecorderRef = React.useRef(null);
   const recordingTimerRef = React.useRef(null);
+
+  const fetchSantaLetters = useCallback(async () => {
+    setIsLettersLoading(true);
+    const tableSlug = currentTableSlug || session?.tableId || session?.tableSlug || 'beverley';
+    const token = session?.googleCredential || session?.token || getAdminAuthToken(tableSlug);
+    try {
+      const endpointsToTry = [
+        `https://turbosanta-api.beverley247.workers.dev/api/letter?table=${encodeURIComponent(tableSlug)}`,
+        `/api/letter?table=${encodeURIComponent(tableSlug)}`
+      ];
+      let data = null;
+      for (const ep of endpointsToTry) {
+        try {
+          const res = await fetch(ep, {
+            credentials: 'include',
+            headers: token ? { 'Authorization': `Bearer ${token}` } : {}
+          });
+          if (res.ok) {
+            data = await res.json();
+            if (data && data.ok) break;
+          }
+        } catch {}
+      }
+      if (data && data.ok) {
+        setSantaLetters(Array.isArray(data.letters) ? data.letters : []);
+      }
+    } catch (err) {
+      console.error("Failed to fetch letters to Santa:", err);
+    } finally {
+      setIsLettersLoading(false);
+    }
+  }, [currentTableSlug, session]);
+
+  const handleDeleteSantaLetter = async (letterId) => {
+    if (!letterId) return;
+    if (!window.confirm("Permanently delete this Letter to Santa? This cannot be undone (GDPR removal).")) return;
+    const tableSlug = currentTableSlug || session?.tableId || session?.tableSlug || 'beverley';
+    const token = session?.googleCredential || session?.token || getAdminAuthToken(tableSlug);
+    try {
+      const res = await fetch(`https://turbosanta-api.beverley247.workers.dev/api/letter?table=${encodeURIComponent(tableSlug)}&id=${encodeURIComponent(letterId)}`, {
+        method: 'DELETE',
+        credentials: 'include',
+        headers: token ? { 'Authorization': `Bearer ${token}` } : {}
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      setSantaLetters(prev => prev.filter(l => l.id !== letterId));
+      setSaveStatus('🗑️ Letter to Santa deleted.');
+      setTimeout(() => setSaveStatus(''), 3000);
+    } catch (err) {
+      console.error("Failed to delete letter:", err);
+      alert("Could not delete letter: " + (err.message || "Unknown error"));
+    }
+  };
 
   const fetchMailboxQueue = useCallback(async () => {
     setIsMailboxLoading(true);
@@ -1176,8 +1233,9 @@ export default function AdminPortal({ session, onLogout, tableData, onUpdateTabl
   React.useEffect(() => {
     if (activeTab === 'mailbox') {
       fetchMailboxQueue();
+      fetchSantaLetters();
     }
-  }, [activeTab, fetchMailboxQueue]);
+  }, [activeTab, fetchMailboxQueue, fetchSantaLetters]);
 
   const startRecordingReply = async (messageId) => {
     try {
@@ -4009,7 +4067,7 @@ export default function AdminPortal({ session, onLogout, tableData, onUpdateTabl
               { id: 'season_wrap', label: 'Season Wrap & Analytics', icon: BarChart3 },
               { id: 'knowledge', label: 'Lessons Learned', icon: BookOpen },
               { id: 'memory', label: 'Polaroids & Media', icon: Camera },
-              { id: 'mailbox', label: 'Magic Mailbox (Voice)', icon: Mic },
+              { id: 'mailbox', label: 'Letters & Mailbox', icon: Mail },
               { id: 'embeds', label: 'Embeds', icon: Code },
               { id: 'crew', label: messages.filter(m => m.status === 'pending').length > 0 ? `Crew (${messages.filter(m => m.status === 'pending').length} Msg)` : 'Crew', icon: Bell },
               { id: 'settings', label: 'Table Settings', icon: Settings },
@@ -13899,16 +13957,16 @@ REINDEER: All nine reindeer take turns pulling the ${townName} sleigh, with Rudo
         )}
 
         
-        {/* TAB: MAGIC MAILBOX (VOICE MESSAGES & SANTA STUDIO) */}
+        {/* TAB: LETTERS TO SANTA & MAGIC MAILBOX */}
         {activeTab === 'mailbox' && (
           <div>
-            {/* Header & Santa Studio Launcher */}
+            {/* Header & Santa Studio / Letter Launchers */}
             <div style={{
               background: '#151513',
               border: '1px solid var(--border)',
               borderRadius: '16px',
               padding: 'clamp(16px, 4vw, 28px)',
-              marginBottom: '20px',
+              marginBottom: '16px',
               boxShadow: '0 10px 30px rgba(0,0,0,0.5)',
               display: 'flex',
               justifyContent: 'space-between',
@@ -13918,21 +13976,21 @@ REINDEER: All nine reindeer take turns pulling the ${townName} sleigh, with Rudo
             }}>
               <div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '6px' }}>
-                  <Mic size={24} color="var(--primary)" />
+                  <Mail size={24} color="var(--primary)" />
                   <h2 className="brand-font" style={{ fontSize: 'clamp(20px, 4vw, 26px)', margin: 0, color: '#fff' }}>
-                    MAGIC LAPLAND MAILBOX (VOICE MESSAGES)
+                    LETTERS TO SANTA &amp; MAGIC MAILBOX
                   </h2>
                 </div>
                 <p style={{ color: 'var(--text-muted)', fontSize: '13px', margin: 0, lineHeight: 1.5 }}>
-                  Listen to voice messages recorded by local children and record personal voice replies directly from Santa!
+                  View written wish-list letters sent to Santa or listen &amp; reply to Magic Mailbox voice recordings from local families.
                 </p>
               </div>
 
               <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
                 <button
                   type="button"
-                  onClick={fetchMailboxQueue}
-                  disabled={isMailboxLoading}
+                  onClick={() => { fetchSantaLetters(); fetchMailboxQueue(); }}
+                  disabled={isMailboxLoading || isLettersLoading}
                   style={{
                     background: '#222',
                     border: '1px solid var(--border)',
@@ -13947,9 +14005,31 @@ REINDEER: All nine reindeer take turns pulling the ${townName} sleigh, with Rudo
                     gap: '6px'
                   }}
                 >
-                  <RefreshCw size={15} className={isMailboxLoading ? 'animate-spin' : ''} />
-                  <span>{isMailboxLoading ? 'Refreshing...' : 'Refresh Queue'}</span>
+                  <RefreshCw size={15} className={(isMailboxLoading || isLettersLoading) ? 'animate-spin' : ''} />
+                  <span>{(isMailboxLoading || isLettersLoading) ? 'Refreshing...' : 'Refresh All'}</span>
                 </button>
+
+                <a
+                  href={buildTownToolUrl(currentTableSlug, '/letter', `?table=${encodeURIComponent(currentTableSlug)}`, session)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={{
+                    background: 'rgba(255,255,255,0.06)',
+                    border: '1px solid rgba(251, 175, 51, 0.35)',
+                    color: 'var(--primary)',
+                    padding: '10px 16px',
+                    fontSize: '13px',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    textDecoration: 'none',
+                    borderRadius: '8px',
+                    fontWeight: 700
+                  }}
+                >
+                  <ExternalLink size={15} />
+                  <span>Open Letter Form &rarr;</span>
+                </a>
 
                 <a
                   href={buildTownToolUrl(currentTableSlug, '/santa_studio', `?table=${encodeURIComponent(currentTableSlug)}`, session)}
@@ -13968,11 +14048,268 @@ REINDEER: All nine reindeer take turns pulling the ${townName} sleigh, with Rudo
                   }}
                 >
                   <ExternalLink size={15} />
-                  <span>Open Santa Studio Full-Screen &rarr;</span>
+                  <span>Open Santa Studio &rarr;</span>
                 </a>
               </div>
             </div>
 
+            {/* Sub-tab Switcher: Written Letters vs Voice Mailbox */}
+            <div style={{
+              display: 'flex',
+              gap: '8px',
+              marginBottom: '20px',
+              flexWrap: 'wrap'
+            }}>
+              <button
+                type="button"
+                onClick={() => setMailboxSubTab('letters')}
+                style={{
+                  background: mailboxSubTab === 'letters' ? 'var(--primary)' : '#151513',
+                  color: mailboxSubTab === 'letters' ? '#000' : '#fff',
+                  border: mailboxSubTab === 'letters' ? '1px solid var(--primary)' : '1px solid var(--border)',
+                  borderRadius: '10px',
+                  padding: '10px 18px',
+                  fontSize: '13px',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '8px'
+                }}
+              >
+                <Mail size={15} />
+                <span>Written Letters ({santaLetters.length})</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setMailboxSubTab('voice')}
+                style={{
+                  background: mailboxSubTab === 'voice' ? 'var(--primary)' : '#151513',
+                  color: mailboxSubTab === 'voice' ? '#000' : '#fff',
+                  border: mailboxSubTab === 'voice' ? '1px solid var(--primary)' : '1px solid var(--border)',
+                  borderRadius: '10px',
+                  padding: '10px 18px',
+                  fontSize: '13px',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '8px'
+                }}
+              >
+                <Mic size={15} />
+                <span>Voice Mailbox ({mailboxStats.pending || 0} pending &middot; {mailboxStats.total || mailboxMessages.length || 0} total)</span>
+              </button>
+            </div>
+
+            {/* SUB-TAB 1: WRITTEN LETTERS TO SANTA LOG */}
+            {mailboxSubTab === 'letters' && (
+              <div>
+                <div style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))',
+                  gap: '12px',
+                  marginBottom: '18px'
+                }}>
+                  <div style={{ background: '#111', border: '1px solid var(--border)', borderRadius: '10px', padding: '14px', textAlign: 'center' }}>
+                    <div style={{ fontSize: '11px', color: 'var(--text-muted)', textTransform: 'uppercase', marginBottom: '4px' }}>Total Letters Received</div>
+                    <div style={{ fontSize: '24px', fontWeight: 800, color: 'var(--primary)' }}>{santaLetters.length}</div>
+                  </div>
+                  <div style={{ background: '#111', border: '1px solid var(--border)', borderRadius: '10px', padding: '14px', textAlign: 'center' }}>
+                    <div style={{ fontSize: '11px', color: 'var(--text-muted)', textTransform: 'uppercase', marginBottom: '4px' }}>Replies Emailed</div>
+                    <div style={{ fontSize: '24px', fontWeight: 800, color: '#22c55e' }}>{santaLetters.filter(l => Boolean(l.emailed)).length}</div>
+                  </div>
+                  <div style={{ background: '#111', border: '1px solid var(--border)', borderRadius: '10px', padding: '14px', textAlign: 'center' }}>
+                    <div style={{ fontSize: '11px', color: 'var(--text-muted)', textTransform: 'uppercase', marginBottom: '4px' }}>Latest Submission</div>
+                    <div style={{ fontSize: '14px', fontWeight: 700, color: '#fff', marginTop: '6px' }}>
+                      {santaLetters[0]?.created_at
+                        ? new Date(String(santaLetters[0].created_at).replace(' ', 'T') + (String(santaLetters[0].created_at).endsWith('Z') ? '' : 'Z')).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+                        : '—'}
+                    </div>
+                  </div>
+                </div>
+
+                {santaLetters.length > 0 && (
+                  <div style={{ position: 'relative', marginBottom: '16px' }}>
+                    <Search size={15} style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)' }} />
+                    <input
+                      type="search"
+                      value={letterSearch}
+                      onChange={(e) => setLetterSearch(e.target.value)}
+                      placeholder="Search letters by child's name, wish list, email, or Santa's reply..."
+                      style={{
+                        width: '100%',
+                        boxSizing: 'border-box',
+                        padding: '10px 14px 10px 36px',
+                        background: '#111',
+                        border: '1px solid var(--border)',
+                        borderRadius: '10px',
+                        color: '#fff',
+                        fontSize: '13px',
+                        outline: 'none'
+                      }}
+                    />
+                  </div>
+                )}
+
+                {(() => {
+                  const q = letterSearch.trim().toLowerCase();
+                  const filteredLetters = q
+                    ? santaLetters.filter(l =>
+                        String(l.child_name || '').toLowerCase().includes(q) ||
+                        String(l.wishlist || '').toLowerCase().includes(q) ||
+                        String(l.parent_email || '').toLowerCase().includes(q) ||
+                        String(l.santa_reply || '').toLowerCase().includes(q)
+                      )
+                    : santaLetters;
+
+                  if (isLettersLoading && santaLetters.length === 0) {
+                    return (
+                      <div style={{ textAlign: 'center', padding: '60px 20px', color: 'var(--text-muted)' }}>
+                        <RefreshCw size={32} className="animate-spin" style={{ margin: '0 auto 12px' }} />
+                        <p style={{ fontSize: '14px' }}>Loading Letters to Santa...</p>
+                      </div>
+                    );
+                  }
+
+                  if (filteredLetters.length === 0) {
+                    return (
+                      <div style={{
+                        background: '#151513',
+                        border: '1px solid var(--border)',
+                        borderRadius: '16px',
+                        padding: '48px 24px',
+                        textAlign: 'center',
+                        color: 'var(--text-muted)'
+                      }}>
+                        <Mail size={40} style={{ margin: '0 auto 12px', opacity: 0.4 }} />
+                        <div style={{ fontSize: '16px', fontWeight: 700, color: '#fff', marginBottom: '6px' }}>
+                          {santaLetters.length === 0 ? 'No Written Letters Received Yet' : 'No Letters Match Your Search'}
+                        </div>
+                        <p style={{ fontSize: '13px', margin: '0 auto', maxWidth: '460px', lineHeight: 1.5 }}>
+                          {santaLetters.length === 0
+                            ? `When children submit their Christmas wish list via https://${currentTableSlug}.roundtablesantasleigh.co.uk/letter, each letter and Santa's reply will appear here automatically.`
+                            : 'Try clearing or shortening your search query.'}
+                        </p>
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                      {filteredLetters.map((letter) => {
+                        const rawCreated = String(letter.created_at || '').trim();
+                        const createdDate = rawCreated
+                          ? new Date(rawCreated.replace(' ', 'T') + (rawCreated.endsWith('Z') ? '' : 'Z')).toLocaleString('en-GB')
+                          : 'Unknown date';
+                        const isEmailed = Boolean(letter.emailed);
+                        return (
+                          <div key={letter.id} style={{
+                            background: '#151513',
+                            border: '1px solid var(--border)',
+                            borderRadius: '14px',
+                            padding: '18px',
+                            boxShadow: '0 6px 18px rgba(0,0,0,0.3)'
+                          }}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '10px', marginBottom: '12px' }}>
+                              <div>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                                  <span style={{ fontSize: '17px', fontWeight: 800, color: '#fff' }}>
+                                    ✉️ From {letter.child_name || 'A Child'}
+                                  </span>
+                                  <span style={{
+                                    background: isEmailed ? 'rgba(34, 197, 94, 0.14)' : 'rgba(251, 175, 51, 0.14)',
+                                    border: `1px solid ${isEmailed ? 'rgba(34, 197, 94, 0.35)' : 'rgba(251, 175, 51, 0.35)'}`,
+                                    color: isEmailed ? '#86efac' : '#fde68a',
+                                    fontSize: '11px',
+                                    fontWeight: 700,
+                                    padding: '2px 8px',
+                                    borderRadius: '6px'
+                                  }}>
+                                    {isEmailed ? '✅ Reply Emailed' : '🌐 Shown On-Screen'}
+                                  </span>
+                                </div>
+                                <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '4px' }}>
+                                  Received {createdDate}
+                                  {letter.parent_email ? <> &middot; Parent email: <span style={{ color: '#e5e7eb' }}>{letter.parent_email}</span></> : null}
+                                </div>
+                              </div>
+
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteSantaLetter(letter.id)}
+                                style={{
+                                  background: 'rgba(239, 68, 68, 0.1)',
+                                  border: '1px solid rgba(239, 68, 68, 0.28)',
+                                  color: '#fca5a5',
+                                  fontSize: '11px',
+                                  fontWeight: 700,
+                                  padding: '6px 10px',
+                                  borderRadius: '7px',
+                                  cursor: 'pointer',
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '5px'
+                                }}
+                                title="GDPR Delete Letter"
+                              >
+                                <Trash2 size={12} />
+                                <span>Delete</span>
+                              </button>
+                            </div>
+
+                            <div style={{ background: '#0e0e0c', padding: '12px 14px', borderRadius: '10px', border: '1px solid rgba(255,255,255,0.06)', marginBottom: letter.santa_reply ? '10px' : 0 }}>
+                              <div style={{ fontSize: '11px', fontWeight: 800, color: 'var(--primary)', textTransform: 'uppercase', letterSpacing: '0.5px', marginBottom: '6px' }}>
+                                📝 Child's Letter &amp; Wish List
+                              </div>
+                              <div style={{ fontSize: '13px', color: '#f3f4f6', lineHeight: 1.55, whiteSpace: 'pre-wrap' }}>
+                                {letter.wishlist}
+                              </div>
+                            </div>
+
+                            {letter.santa_reply && (
+                              <div style={{ background: 'rgba(34, 197, 94, 0.05)', padding: '12px 14px', borderRadius: '10px', border: '1px solid rgba(34, 197, 94, 0.2)' }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px', gap: '8px' }}>
+                                  <span style={{ fontSize: '11px', fontWeight: 800, color: '#86efac', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
+                                    🎅 Santa's Reply Sent
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => copyToClipboard(`letter_reply_${letter.id}`, letter.santa_reply)}
+                                    style={{
+                                      background: 'transparent',
+                                      border: 'none',
+                                      color: copiedKey === `letter_reply_${letter.id}` ? '#86efac' : 'var(--primary)',
+                                      fontSize: '11px',
+                                      fontWeight: 700,
+                                      cursor: 'pointer',
+                                      display: 'inline-flex',
+                                      alignItems: 'center',
+                                      gap: '4px'
+                                    }}
+                                  >
+                                    {copiedKey === `letter_reply_${letter.id}` ? <Check size={12} /> : <Copy size={12} />}
+                                    <span>{copiedKey === `letter_reply_${letter.id}` ? 'Copied!' : 'Copy reply'}</span>
+                                  </button>
+                                </div>
+                                <div style={{ fontSize: '13px', color: '#e5e7eb', lineHeight: 1.55, whiteSpace: 'pre-wrap' }}>
+                                  {letter.santa_reply}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })()}
+              </div>
+            )}
+
+            {/* SUB-TAB 2: MAGIC VOICE MAILBOX */}
+            {mailboxSubTab === 'voice' && (
+              <>
             {/* Stats Dashboard */}
             <div style={{
               display: 'grid',
@@ -14413,6 +14750,8 @@ REINDEER: All nine reindeer take turns pulling the ${townName} sleigh, with Rudo
                 </div>
               );
             })()}
+              </>
+            )}
           </div>
         )}
 
