@@ -3409,10 +3409,10 @@
 
         if (AppState.map) {
           if (hasGpx && !AppState.dynamicRouteRemainingMain && typeof L !== 'undefined') {
-            AppState.dynamicRouteRemainingGlow = L.polyline(allLatLngs, { color: "#ffd700", weight: 7, opacity: 0.45 }).addTo(AppState.map);
-            AppState.dynamicRouteRemainingMain = L.polyline(allLatLngs, { color: "#d31c1c", weight: 4, opacity: 0.95 }).addTo(AppState.map);
             AppState.dynamicRoutePastGlow = L.polyline([], { color: "#ffd700", weight: 7, opacity: 0.45 }).addTo(AppState.map);
             AppState.dynamicRoutePastMain = L.polyline([], { color: "#ffd700", weight: 4, opacity: 0.95 }).addTo(AppState.map);
+            AppState.dynamicRouteRemainingGlow = L.polyline(allLatLngs, { color: "#ffd700", weight: 7, opacity: 0.45 }).addTo(AppState.map);
+            AppState.dynamicRouteRemainingMain = L.polyline(allLatLngs, { color: "#d31c1c", weight: 4, opacity: 0.95 }).addTo(AppState.map);
           } else {
             if (AppState.dynamicRouteRemainingGlow) AppState.dynamicRouteRemainingGlow.setLatLngs(allLatLngs);
             if (AppState.dynamicRouteRemainingMain) AppState.dynamicRouteRemainingMain.setLatLngs(allLatLngs);
@@ -3976,7 +3976,7 @@
           } else if (st.type === 'arrive') {
             st.instruction = `Arrive at destination on ${road}`;
           } else if (st.mod === 'U-turn') {
-            st.instruction = `Make a U-turn onto ${road}`;
+            st.instruction = `Turn around in the road on ${road}`;
           } else if (st.mod) {
             st.instruction = `Turn ${st.mod} onto ${road}`;
           }
@@ -4088,8 +4088,8 @@
         },
 
         _loadFromGPX(gpxRoute) {
-          const TURN_THRESHOLD = 24;
-          const SLIGHT_THRESHOLD = 38;
+          const SLIGHT_FORK_ANGLE = 24;
+          const MIN_JUNCTION_ANGLE = 38;
           const SHARP_THRESHOLD = 75;
           const UTURN_THRESHOLD = 135;
           const MIN_DIST_BETWEEN = 25;
@@ -4139,7 +4139,14 @@
             while (angleDiff < -180) angleDiff += 360;
 
             const absAngle = Math.abs(angleDiff);
-            if (absAngle < TURN_THRESHOLD) continue;
+            if (absAngle < SLIGHT_FORK_ANGLE) continue;
+
+            const aheadPt = findPointOffsetByDist(i, 15);
+            const aheadName = (aheadPt && aheadPt.roadName) ? aheadPt.roadName : (here.roadName || '');
+            const hereName = (here.roadName || '').trim();
+            const isStreetChange = Boolean(aheadName && hereName && aheadName.toLowerCase() !== hereName.toLowerCase());
+            // Filter out noisy slight curves unless the GPX explicitly switches road names
+            if (absAngle < MIN_JUNCTION_ANGLE && !isStreetChange) continue;
 
             if (steps.length > 0) {
               const lastTurn = steps[steps.length - 1];
@@ -4152,12 +4159,12 @@
             if (absAngle >= UTURN_THRESHOLD) {
               mod = 'U-turn';
               icon = '↩️';
-              instructionPrefix = 'Make a U-turn';
+              instructionPrefix = 'Turn around in the road';
             } else if (absAngle >= SHARP_THRESHOLD) {
               mod = isRight ? 'sharp right' : 'sharp left';
               icon = isRight ? '↗️' : '↖️';
               instructionPrefix = `Turn ${mod}`;
-            } else if (absAngle >= SLIGHT_THRESHOLD) {
+            } else if (absAngle >= MIN_JUNCTION_ANGLE) {
               mod = isRight ? 'right' : 'left';
               icon = isRight ? '➡️' : '⬅️';
               instructionPrefix = `Turn ${mod}`;
@@ -4167,9 +4174,8 @@
               instructionPrefix = `Keep ${isRight ? 'right' : 'left'}`;
             }
 
-            const aheadPt = findPointOffsetByDist(i, 15);
-            const aheadName = (aheadPt && aheadPt.roadName) ? aheadPt.roadName : (here.roadName || '');
-            const instruction = aheadName ? `${instructionPrefix} onto ${aheadName}` : instructionPrefix;
+            const prep = mod === 'U-turn' ? 'on' : 'onto';
+            const instruction = aheadName ? `${instructionPrefix} ${prep} ${aheadName}` : instructionPrefix;
 
             steps.push({
               loc: here,
@@ -4382,6 +4388,13 @@
 
           const tgt = AppState.gpxRoute[step.gpxIdx];
           const metersToTurn = tgt ? Math.max(0, tgt.dist - currentDist) : 0;
+
+          if (!step.roadName && metersToTurn <= 350 && AppState.mlMap) {
+            const localRoad = LiveRoadResolver.queryMapLibreRoad(step.loc);
+            if (localRoad) {
+              TurnByTurn._applyRoadNameToStep(AppState.gpxRoute, TurnByTurn.steps, TurnByTurn.cursor, localRoad);
+            }
+          }
 
           const roadEl = TurnByTurn.els.navRoad;
           const textEl = TurnByTurn.els.navText;
@@ -8024,10 +8037,10 @@
           
           if (route && AppState.flags.gpxLoaded && AppState.gpxRoute && AppState.gpxRoute.length > 0) { 
             const allLatLngs = AppState.gpxRoute.map(p => [p.lat, p.lng]); 
-            AppState.dynamicRouteRemainingGlow = L.polyline(allLatLngs, { color: "#ffd700", weight: 7, opacity: 0.45 }).addTo(AppState.map); 
-            AppState.dynamicRouteRemainingMain = L.polyline(allLatLngs, { color: "#d31c1c", weight: 4, opacity: 0.95 }).addTo(AppState.map); 
             AppState.dynamicRoutePastGlow = L.polyline([], { color: "#ffd700", weight: 7, opacity: 0.45 }).addTo(AppState.map);
             AppState.dynamicRoutePastMain = L.polyline([], { color: "#ffd700", weight: 4, opacity: 0.95 }).addTo(AppState.map); 
+            AppState.dynamicRouteRemainingGlow = L.polyline(allLatLngs, { color: "#ffd700", weight: 7, opacity: 0.45 }).addTo(AppState.map); 
+            AppState.dynamicRouteRemainingMain = L.polyline(allLatLngs, { color: "#d31c1c", weight: 4, opacity: 0.95 }).addTo(AppState.map); 
             
             AppState.tailFixes = [];
             AppState.tailSegments = Array.from({length: 24}, (_, i) => 
@@ -8777,21 +8790,6 @@
               });
 
               mlMap.addLayer({
-                id: 'gpx-route-glow',
-                type: 'line',
-                source: 'gpx-route-remaining',
-                layout: { 'line-cap': 'round', 'line-join': 'round' },
-                paint: { 'line-color': '#ffd700', 'line-width': 12, 'line-opacity': 0.45, 'line-blur': 4 }
-              });
-              mlMap.addLayer({
-                id: 'gpx-route-main',
-                type: 'line',
-                source: 'gpx-route-remaining',
-                layout: { 'line-cap': 'round', 'line-join': 'round' },
-                paint: { 'line-color': '#d31c1c', 'line-width': 6, 'line-opacity': 0.95 }
-              });
-
-              mlMap.addLayer({
                 id: 'gpx-route-past-glow',
                 type: 'line',
                 source: 'gpx-route-past',
@@ -8804,6 +8802,21 @@
                 source: 'gpx-route-past',
                 layout: { 'line-cap': 'round', 'line-join': 'round' },
                 paint: { 'line-color': '#ffd700', 'line-width': 6, 'line-opacity': 0.95 }
+              });
+
+              mlMap.addLayer({
+                id: 'gpx-route-glow',
+                type: 'line',
+                source: 'gpx-route-remaining',
+                layout: { 'line-cap': 'round', 'line-join': 'round' },
+                paint: { 'line-color': '#ffd700', 'line-width': 12, 'line-opacity': 0.45, 'line-blur': 4 }
+              });
+              mlMap.addLayer({
+                id: 'gpx-route-main',
+                type: 'line',
+                source: 'gpx-route-remaining',
+                layout: { 'line-cap': 'round', 'line-join': 'round' },
+                paint: { 'line-color': '#d31c1c', 'line-width': 6, 'line-opacity': 0.95 }
               });
 
               mlMap.addLayer({
