@@ -16,6 +16,13 @@ import { apiFetch, saveTableSettings, fetchLiveGps, fetchTablePayload, fetchLate
 import { extractRouteSponsors } from '../utils/sponsors';
 import { DEFAULT_FAQ_PRESETS, FLATBED_FAQ_PRESETS, normalizeFaqs } from '../utils/faqs';
 import { PUBLIC_SLOT_OPTIONS, partitionRoutesByCompletion, normalizeTableNumber } from '../utils/adminHelpers';
+import {
+  resolveRouteMusterInfo,
+  matchVolunteerRoute,
+  buildVolunteerListCsv,
+  groupCrewMembers,
+  getMemberKeyForVolunteer,
+} from '../utils/crewMusterHelper';
 import DropzoneUpload from './DropzoneUpload';
 
 const RouteEditorModal = lazy(() => import('./RouteEditorModal'));
@@ -27,6 +34,7 @@ const PrintRouteSheetModal = lazy(() => import('./PrintRouteSheetModal'));
 const VolunteerEmailModal = lazy(() => import('./VolunteerEmailModal'));
 const VolunteerEditorModal = lazy(() => import('./VolunteerEditorModal'));
 const BulkCrewAssignModal = lazy(() => import('./BulkCrewAssignModal'));
+const CrewMusterScheduleModal = lazy(() => import('./CrewMusterScheduleModal'));
 const AdminAssistantModal = lazy(() => import('./AdminAssistantModal'));
 const SocialPostModal = lazy(() => import('./SocialPostModal'));
 const CrewBriefingAiModal = lazy(() => import('./CrewBriefingAiModal'));
@@ -313,7 +321,16 @@ export default function AdminPortal({ session, onLogout, tableData, onUpdateTabl
   const [isVolunteerEditorOpen, setIsVolunteerEditorOpen] = useState(false);
   const [editingVolunteer, setEditingVolunteer] = useState(null);
   const [isBulkCrewModalOpen, setIsBulkCrewModalOpen] = useState(false);
+  const [isCrewMusterModalOpen, setIsCrewMusterModalOpen] = useState(false);
+  const [crewMusterInitialQuery, setCrewMusterInitialQuery] = useState('');
+  const [crewMusterInitialMemberKey, setCrewMusterInitialMemberKey] = useState('');
   const [selectedVolunteerIds, setSelectedVolunteerIds] = useState(new Set());
+
+  const handleOpenCrewMusterModal = (query = '', memberKey = '') => {
+    setCrewMusterInitialQuery(query || '');
+    setCrewMusterInitialMemberKey(memberKey || '');
+    setIsCrewMusterModalOpen(true);
+  };
 
   // Automated 2-Hour Crew Briefings State
   const [isBriefingDispatching, setIsBriefingDispatching] = useState(false);
@@ -536,42 +553,21 @@ export default function AdminPortal({ session, onLogout, tableData, onUpdateTabl
     const intlPhone = formatPhoneForWhatsApp(phone);
 
     const routes = tableData?.routes || [];
-    const matchedRoute = routes.find(r => 
-      (routeName && r.name && r.name.toLowerCase() === routeName.toLowerCase()) ||
-      (routeName && r.id && String(r.id) === String(routeName))
-    );
+    const matchedRoute = matchVolunteerRoute(vol, routes);
 
     const tableName = tableData?.table?.name || formData?.name || session?.tableName || 'Round Table';
     const cleanSlug = String(currentTableSlug || session?.tableId || 'beverley').trim().toLowerCase();
     const trackerUrl = `https://${cleanSlug}.roundtablesantasleigh.co.uk`;
 
-    let musterTime = matchedRoute?.muster_time;
-    let musterPoint = matchedRoute?.muster_point || matchedRoute?.meeting_point || tableData?.table?.default_muster_point || formData?.default_muster_point || '';
-    
-    if (matchedRoute?.notes) {
-      const match = matchedRoute.notes.match(/<!--\s*ROUTE_META:\s*({.*?})\s*-->/s);
-      if (match && match[1]) {
-        try {
-          const parsed = JSON.parse(match[1]);
-          if (!musterTime && parsed.muster_time) musterTime = parsed.muster_time;
-          if (!musterPoint && parsed.meeting_point) musterPoint = parsed.meeting_point;
-        } catch {}
-      }
-    }
-
-    if (!musterTime && matchedRoute?.start_time) {
-      const parts = matchedRoute.start_time.split(':');
-      if (parts.length >= 2) {
-        let h = parseInt(parts[0], 10);
-        let m = parseInt(parts[1], 10) - 15;
-        if (m < 0) { m += 60; h -= 1; }
-        musterTime = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
-      }
-    }
-    if (!musterTime) musterTime = tableData?.table?.default_muster_time || formData?.default_muster_time || '17:45';
-
-    const startTime = matchedRoute?.start_time || '18:00';
-    const endTime = matchedRoute?.end_time || '20:30';
+    const resolved = resolveRouteMusterInfo(matchedRoute, {
+      default_muster_point: tableData?.table?.default_muster_point || formData?.default_muster_point || '',
+      default_muster_time: tableData?.table?.default_muster_time || formData?.default_muster_time || '',
+    });
+    const musterTime = resolved.musterTime === 'TBC' ? '17:45' : resolved.musterTime;
+    const musterPoint = resolved.musterLocation === 'TBC' ? '' : resolved.musterLocation;
+    const startTime = resolved.startTime === 'TBC' ? '18:00' : resolved.startTime;
+    const endTime = resolved.endTime || '20:30';
+    const routeTimings = resolved.routeTimings;
 
     let dateFormatted = matchedRoute?.date || '';
     try {
@@ -623,7 +619,12 @@ export default function AdminPortal({ session, onLogout, tableData, onUpdateTabl
 
     return {
       name, role, phone, email, org, route: routeName, bucketNum, intlPhone,
-      waMsg, emailSubject, emailBody
+      waMsg, emailSubject, emailBody,
+      musterTime: resolved.musterTime,
+      musterLocation: resolved.musterLocation,
+      routeTimings,
+      dateFormatted: resolved.dateFormatted,
+      routeDate: resolved.date,
     };
   };
 
@@ -687,19 +688,10 @@ export default function AdminPortal({ session, onLogout, tableData, onUpdateTabl
       return;
     }
 
-    const headers = ["Name", "Role", "Phone", "Email", "Organisation", "Route Name", "Bucket Number", "Status"];
-    const rows = volList.map(v => [
-      `"${getVolName(v).replace(/"/g, '""')}"`,
-      `"${getVolRole(v).replace(/"/g, '""')}"`,
-      `"${getVolPhone(v).replace(/"/g, '""')}"`,
-      `"${getVolEmail(v).replace(/"/g, '""')}"`,
-      `"${getVolOrg(v).replace(/"/g, '""')}"`,
-      `"${getVolRoute(v).replace(/"/g, '""')}"`,
-      `"${getVolBucket(v).replace(/"/g, '""')}"`,
-      `"${getVolStatus(v).replace(/"/g, '""')}"`
-    ]);
-
-    const csvContent = "\uFEFF" + [headers.join(','), ...rows.map(r => r.join(','))].join('\r\n');
+    const csvContent = buildVolunteerListCsv(volList, tableData?.routes || [], {
+      default_muster_point: tableData?.table?.default_muster_point || formData?.default_muster_point || '',
+      default_muster_time: tableData?.table?.default_muster_time || formData?.default_muster_time || '',
+    });
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -709,7 +701,7 @@ export default function AdminPortal({ session, onLogout, tableData, onUpdateTabl
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
-    setSaveStatus(`📥 Exported ${volList.length} volunteer(s) to CSV spreadsheet!`);
+    setSaveStatus(`📥 Exported ${volList.length} volunteer signup(s) with muster & timings to CSV!`);
     setTimeout(() => setSaveStatus(''), 3000);
   };
 
@@ -7884,10 +7876,33 @@ export default function AdminPortal({ session, onLogout, tableData, onUpdateTabl
                           borderColor: 'rgba(59, 130, 246, 0.4)',
                           color: '#93c5fd'
                         }}
-                        title="Download clean CSV spreadsheet for Excel or Google Sheets"
+                        title="Download clean CSV spreadsheet (including muster time, location & route timings) for Excel or Google Sheets"
                       >
                         <Download size={14} />
                         <span>Export CSV</span>
+                      </button>
+
+                      {/* Crew Muster Lookup & Export */}
+                      <button
+                        type="button"
+                        onClick={() => handleOpenCrewMusterModal(volunteerSearch, '')}
+                        disabled={volunteers.length === 0}
+                        className="btn-secondary"
+                        style={{
+                          padding: '8px 12px',
+                          fontSize: '12px',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '6px',
+                          borderColor: 'rgba(251, 175, 51, 0.5)',
+                          background: 'rgba(251, 175, 51, 0.12)',
+                          color: 'var(--primary)',
+                          fontWeight: 700
+                        }}
+                        title="Search any crew member and extract/export all muster times, locations & route timings for their signed-up routes"
+                      >
+                        <FileText size={14} />
+                        <span>📋 Crew Muster Lookup</span>
                       </button>
 
                       {/* Print Generic / Official Volunteer Lanyards */}
@@ -7914,6 +7929,79 @@ export default function AdminPortal({ session, onLogout, tableData, onUpdateTabl
                       </a>
                     </div>
                   </div>
+
+                  {/* Quick-Extract Crew Muster Banner when Search Active */}
+                  {volunteerSearch.trim() && filteredVolunteers.length > 0 && (() => {
+                    const matchedCrewGroups = groupCrewMembers(
+                      filteredVolunteers,
+                      tableData?.routes || [],
+                      {
+                        default_muster_point: tableData?.table?.default_muster_point || formData?.default_muster_point || '',
+                        default_muster_time: tableData?.table?.default_muster_time || formData?.default_muster_time || '',
+                      }
+                    );
+                    const singleMember = matchedCrewGroups.length === 1 ? matchedCrewGroups[0] : null;
+                    return (
+                      <div style={{
+                        marginBottom: '14px',
+                        padding: '12px 14px',
+                        borderRadius: '10px',
+                        background: 'rgba(251, 175, 51, 0.08)',
+                        border: '1px solid rgba(251, 175, 51, 0.35)',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        flexWrap: 'wrap',
+                        gap: '10px'
+                      }}>
+                        <div style={{ fontSize: '13px', color: '#f3f4f6' }}>
+                          <strong style={{ color: 'var(--primary)' }}>
+                            {singleMember ? singleMember.name : `${matchedCrewGroups.length} crew member(s)`}
+                          </strong>
+                          {' '}matched across <strong>{filteredVolunteers.length}</strong> route signup{filteredVolunteers.length === 1 ? '' : 's'}.
+                        </div>
+                        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                          <button
+                            type="button"
+                            onClick={() => handleOpenCrewMusterModal(volunteerSearch, singleMember?.memberKey || '')}
+                            style={{
+                              padding: '7px 12px',
+                              fontSize: '12px',
+                              fontWeight: 700,
+                              borderRadius: '6px',
+                              border: 'none',
+                              background: 'var(--primary)',
+                              color: '#000',
+                              cursor: 'pointer',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '6px'
+                            }}
+                          >
+                            <FileText size={13} />
+                            <span>📋 Extract Crew Muster &amp; Timings</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleExportVolunteerCsv(filteredVolunteers)}
+                            className="btn-secondary"
+                            style={{
+                              padding: '7px 12px',
+                              fontSize: '12px',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '6px',
+                              borderColor: 'rgba(59, 130, 246, 0.45)',
+                              color: '#93c5fd'
+                            }}
+                          >
+                            <Download size={13} />
+                            <span>📥 Export Filtered Muster CSV</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   {/* Volunteer Table / Cards */}
                   {volunteerLoadError && (
@@ -8018,7 +8106,11 @@ export default function AdminPortal({ session, onLogout, tableData, onUpdateTabl
                         <tbody>
                           {filteredVolunteers.map((vol, idx) => {
                             const briefing = getVolunteerBriefingDetails(vol);
-                            const { name, role, phone, email, org, route, intlPhone, waMsg, emailSubject, emailBody } = briefing;
+                            const {
+                              name, role, phone, email, org, route, intlPhone, waMsg, emailSubject, emailBody,
+                              musterTime, musterLocation, routeTimings, dateFormatted, routeDate
+                            } = briefing;
+                            const memberKey = getMemberKeyForVolunteer(vol, volunteers);
 
                             return (
                               <tr
@@ -8088,6 +8180,14 @@ export default function AdminPortal({ session, onLogout, tableData, onUpdateTabl
                                 {/* Route */}
                                 <td style={{ padding: '12px 14px', verticalAlign: 'middle', color: '#e5e7eb' }}>
                                   <div style={{ fontWeight: 600 }}>{route || 'Unassigned / General'}</div>
+                                  {(routeDate || musterTime !== 'TBC' || (musterLocation && musterLocation !== 'TBC') || routeTimings !== 'TBC') && (
+                                    <div style={{ fontSize: '11.5px', color: 'var(--text-muted)', marginTop: '3px', lineHeight: 1.35 }}>
+                                      {routeDate && <span>📅 {dateFormatted} • </span>}
+                                      <span style={{ color: 'var(--primary)', fontWeight: 600 }}>Muster: {musterTime}</span>
+                                      {musterLocation && musterLocation !== 'TBC' && <span> @ {musterLocation}</span>}
+                                      {routeTimings && routeTimings !== 'TBC' && <span> • Run: {routeTimings}</span>}
+                                    </div>
+                                  )}
                                 </td>
 
                                 {/* Contact info */}
@@ -8106,7 +8206,30 @@ export default function AdminPortal({ session, onLogout, tableData, onUpdateTabl
 
                                 {/* 1-Tap Quick Actions */}
                                 <td style={{ padding: '12px 14px', verticalAlign: 'middle', textAlign: 'right' }}>
-                                  <div style={{ display: 'inline-flex', gap: '6px', alignItems: 'center' }}>
+                                  <div style={{ display: 'inline-flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                                    {/* Personal Muster Schedule Sheet */}
+                                    <button
+                                      type="button"
+                                      onClick={() => handleOpenCrewMusterModal(name, memberKey)}
+                                      style={{
+                                        background: 'rgba(59, 130, 246, 0.16)',
+                                        color: '#93c5fd',
+                                        border: '1px solid rgba(59, 130, 246, 0.4)',
+                                        padding: '6px 9px',
+                                        borderRadius: '6px',
+                                        fontSize: '11px',
+                                        fontWeight: 700,
+                                        cursor: 'pointer',
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: '4px',
+                                        transition: 'background 0.15s'
+                                      }}
+                                      title={`View & export all muster times, locations and route timings for ${name}`}
+                                    >
+                                      <FileText size={12} />
+                                      <span>Muster</span>
+                                    </button>
                                     {/* WhatsApp */}
                                     {intlPhone ? (
                                       <a
@@ -14943,6 +15066,22 @@ REINDEER: All nine reindeer take turns pulling the ${townName} sleigh, with Rudo
               setSaveStatus('⚡ Bulk crew successfully assigned across selected routes!');
               setTimeout(() => setSaveStatus(''), 4000);
             }}
+          />
+        </Suspense>
+      )}
+
+      {/* Crew Member Consolidated Muster & Route Timings Modal */}
+      {isCrewMusterModalOpen && (
+        <Suspense fallback={null}>
+          <CrewMusterScheduleModal
+            isOpen={isCrewMusterModalOpen}
+            onClose={() => setIsCrewMusterModalOpen(false)}
+            volunteers={volunteers}
+            routes={tableData?.routes || []}
+            table={tableData?.table || formData}
+            currentTableSlug={currentTableSlug}
+            initialQuery={crewMusterInitialQuery}
+            initialMemberKey={crewMusterInitialMemberKey}
           />
         </Suspense>
       )}
